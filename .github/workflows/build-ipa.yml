@@ -169,11 +169,13 @@ jobs:
           lipo -info "$APP/Antunes" | grep -q arm64 || { echo "Binary is not arm64"; lipo -info "$APP/Antunes"; exit 1; }
 
           # imusic icon check: actool compiles AppIcon*.png files into the
-          # .app. The built 180px icon must be the new imusic icon (dark
-          # blue corner), not the upstream light-gray one. Pixel read uses
-          # stdlib-only PNG decoding (no Pillow on the runner).
-          BUILT_ICON=$(find "$APP" -maxdepth 1 -name 'AppIcon60x60@3x.png' | head -n 1)
-          test -n "$BUILT_ICON" || { echo "built AppIcon60x60@3x.png not found; icon files in .app:"; ls "$APP" | grep -i icon || echo "(none)"; exit 1; }
+          # .app. The built 120px icon (60pt @2x — the largest loose icon
+          # this single-universal iconset emits on this toolchain; the
+          # @3x file is not emitted, see run #3) must be the new imusic
+          # icon (dark blue corner), not the upstream light-gray one.
+          # Pixel read uses stdlib-only PNG decoding (no Pillow on the runner).
+          BUILT_ICON=$(find "$APP" -maxdepth 1 -name 'AppIcon60x60@2x.png' | head -n 1)
+          test -n "$BUILT_ICON" || { echo "built AppIcon60x60@2x.png not found; icon files in .app:"; ls "$APP" | grep -i icon || echo "(none)"; exit 1; }
           python3 - "$BUILT_ICON" <<'PY'
           import struct, sys, zlib
           p = sys.argv[1]
@@ -191,7 +193,7 @@ jobs:
               elif typ == b'IEND':
                   break
               pos += 12 + ln
-          assert (w, h) == (180, 180), f'built icon is {w}x{h}, want 180x180'
+          assert (w, h) == (120, 120), f'built icon is {w}x{h}, want 120x120'
           assert bitdepth == 8 and interlace == 0 and ctype in (2, 6), f'unexpected PNG: bitdepth={bitdepth} interlace={interlace} colortype={ctype}'
           ch = 3 if ctype == 2 else 4
           raw = zlib.decompress(idat)
