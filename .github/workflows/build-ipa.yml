@@ -1,5 +1,19 @@
 name: Build Antunes IPA (iOS)
 
+# imusic 1.1.0：上游 Antunes 3.1 + 插件 1.1.0 的 9 个补丁（减去 2 个插件专属补丁）。
+#
+# 与 v3.4 那版的区别：
+#   * ANTUNES_REF 从 "3.4" 回到 "3.1"（插件 1.1.0 已在真机验证不卡）；
+#   * 打补丁：先把 Sources/Kumone/AntunesTopNav.swift（顶部胶囊 + 小房子胶囊
+#     的定义，从插件桥接文件里搬出来）拷进上游树，再按顺序打 9 个补丁；
+#   * 版本 1.1.0、桌面名 imusic（xcodebuild 传参覆盖 xcconfig，不改上游文件）；
+#   * bundle id 仍是 com.antunes.app（不断言就换，换了重签和数据都会变）。
+#
+# 注意：本仓库只有这个工作流文件 + Sources/ + patches/；成品不在本机编，
+# 在 GitHub Actions 的 macOS runner 上编（本机是 Linux、没有 Xcode）。
+# 用法：打开仓库 Actions 页，点 Build Antunes IPA (iOS) → Run workflow。
+# 跑完后在 Artifacts 里下载 Antunes.ipa，用 AltStore / Esign 重签后安装。
+
 on:
   workflow_dispatch:
 
@@ -7,33 +21,95 @@ permissions:
   contents: read
 
 env:
-  ANTUNES_REF: "3.4"
+  ANTUNES_REF: "3.1"
+  IPA_VERSION: "1.1.0"
 
 jobs:
   build:
     name: Build unsigned IPA
+
     runs-on: macos-26
+
     timeout-minutes: 90
+
     steps:
+      - name: Check out this repo (patches + top-nav definitions)
+        uses: actions/checkout@v4
+        with:
+          path: antunes-ipa
+
       - name: Check out Antunes
         uses: actions/checkout@v4
         with:
           repository: Anyu1014/Antunes
           ref: ${{ env.ANTUNES_REF }}
+          path: Antunes
+
+      - name: Replace app icon with imusic icon (A, blue-violet)
+        run: |
+          set -euo pipefail
+          ICONSET="Antunes/ios/KumoneIOS/Assets.xcassets/AppIcon.appiconset"
+          VENDORED="antunes-ipa/AppIcon.appiconset"
+          # The generated icon had pre-rounded corners (white); the vendored
+          # AppIcon.png is the same artwork rebuilt full-bleed (corners
+          # gradient-filled) because iOS applies its own squircle mask and
+          # requires an opaque square. Only one size is needed: the upstream
+          # Contents.json lists a single universal 1024x1024 image and
+          # actool derives every smaller size from it at build time.
+          test -f "$VENDORED/AppIcon.png" || { echo "vendored AppIcon.png missing"; exit 1; }
+          test -f "$VENDORED/Contents.json" || { echo "vendored Contents.json missing"; exit 1; }
+          python3 - "$VENDORED/AppIcon.png" <<'PY'
+          import struct, sys
+          p = sys.argv[1]
+          d = open(p, 'rb').read()
+          assert d[:8] == b'\x89PNG\r\n\x1a\n', 'not a PNG'
+          w, h, bitdepth, ctype = struct.unpack('>IIBB', d[16:26])
+          assert (w, h) == (1024, 1024), f'AppIcon.png is {w}x{h}, want 1024x1024'
+          assert bitdepth == 8 and ctype == 2, f'want 8-bit RGB opaque, got bitdepth={bitdepth} colortype={ctype}'
+          print(f'vendored AppIcon.png OK: {w}x{h} RGB opaque')
+          PY
+          rm -f "$ICONSET/AppIcon.png" "$ICONSET/Contents.json"
+          cp "$VENDORED/AppIcon.png" "$VENDORED/Contents.json" "$ICONSET/"
+          test "$(shasum -a 256 "$ICONSET/AppIcon.png" | cut -d' ' -f1)" = "$(shasum -a 256 "$VENDORED/AppIcon.png" | cut -d' ' -f1)" || { echo "icon copy mismatch"; exit 1; }
+          echo "imusic icon installed into $ICONSET"
 
       - name: Xcode version
         run: xcodebuild -version
 
+      - name: Copy top-nav definitions + apply 1.1.0 patches
+        run: |
+          cp antunes-ipa/Sources/Kumone/AntunesTopNav.swift \
+             Antunes/Sources/Kumone/AntunesTopNav.swift
+          # 补丁顺序是强制的，调换会失败（与插件 1.1.0 相同，减去插件专属的两块）：
+          # TopNav → MiniPlayer → SettingsManager → ClipboardAccount →
+          # PathPriority → QishuiRadio → UIRebrand → PillUp → HousePlayer。
+          # 没打的两个插件补丁：
+          #   * KumonePaths —— 宿主注入数据目录，独立 App 有自己的沙盒，用不上；
+          #     不打时各 store 保持原行为（Library/Application Support/Kumone）。
+          #   * QishuiFix —— Bundle.module 在真 SwiftPM 包里本来就能用，
+          #     只有静态链进插件 framework 时才会 fatalError；独立 App 不需要。
+          # HousePlayer 已去掉桥文件那一段（小房子胶囊的定义就在上面拷进去的
+          # AntunesTopNav.swift 里）；UIRebrand 里改 LoginTransfer.swift 的
+          # 那处须在 ClipboardAccount 之后；HousePlayer 的胶囊挂载上下文含
+          # pill -54，须在 PillUp 之后。
+          cd Antunes && git apply ../antunes-ipa/patches/TopNav.patch && git apply ../antunes-ipa/patches/MiniPlayer.patch && git apply ../antunes-ipa/patches/SettingsManager.patch && git apply ../antunes-ipa/patches/ClipboardAccount.patch && git apply ../antunes-ipa/patches/PathPriority.patch && git apply ../antunes-ipa/patches/QishuiRadio.patch && git apply ../antunes-ipa/patches/UIRebrand.patch && git apply ../antunes-ipa/patches/PillUp.patch && git apply ../antunes-ipa/patches/HousePlayer.patch && git diff --stat
+
       - name: Configure iOS build (default, CarPlay off)
+        working-directory: Antunes
         run: bash Scripts/configure-ios.sh
 
-      - name: Add missing album detail initializers (upstream 3.4 iOS fix)
+      - name: Add missing album detail initializers (upstream 3.1 iOS fix)
+        working-directory: Antunes
         run: |
           cat > Sources/Kumone/AlbumDetailViewInitFix.swift << 'EOF'
-          // Upstream 3.4: AlbumDetailView / QQAlbumDetailView only have a synthesized
+
+          // Upstream 3.1: AlbumDetailView / QQAlbumDetailView only have a synthesized
           // memberwise init, which is private (both structs have private stored
           // properties), so call sites in Navigation/SearchView/etc. cannot use it
           // and the iOS app does not compile. Same fix the Gnoix plugin's bridge uses.
+          // NOTE: do NOT also copy the plugin bridge file — it contains the same
+          // two extensions and would fail with "invalid redeclaration".
+
           extension AlbumDetailView {
               init(albumID: Int) {
                   self.albumID = albumID
@@ -45,43 +121,126 @@ jobs:
                   self.album = album
               }
           }
+
           EOF
+
           cat Sources/Kumone/AlbumDetailViewInitFix.swift
 
       - name: Build unsigned (Release, iphoneos, arm64)
+        working-directory: Antunes
         run: |
-          xcodebuild -workspace ios/Antunes.xcworkspace \
+          xcodebuild \
+            -workspace ios/Antunes.xcworkspace \
             -scheme Antunes \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
+            MARKETING_VERSION=${{ env.IPA_VERSION }} \
+            CURRENT_PROJECT_VERSION=1 \
+            INFOPLIST_KEY_CFBundleDisplayName=imusic \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY= \
             CODE_SIGNING_REQUIRED=NO
 
       - name: Package IPA
+        working-directory: Antunes
         run: |
           set -euo pipefail
+
           APP=$(find build/DerivedData -name 'Antunes.app' -type d | head -n 1)
+
           test -n "$APP" || { echo "Antunes.app not found"; exit 1; }
+
           echo "App: $APP"
+
           BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")
+          DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$APP/Info.plist")
+
           echo "Bundle ID: $BUNDLE_ID"
           echo "Version: $VERSION"
+          echo "Display name: $DISPLAY_NAME"
+
           test "$BUNDLE_ID" = "com.antunes.app" || { echo "Unexpected bundle id: $BUNDLE_ID"; exit 1; }
+          test "$VERSION" = "${{ env.IPA_VERSION }}" || { echo "Unexpected version: $VERSION"; exit 1; }
+          test "$DISPLAY_NAME" = "imusic" || { echo "Unexpected display name: $DISPLAY_NAME"; exit 1; }
+
           lipo -info "$APP/Antunes" | grep -q arm64 || { echo "Binary is not arm64"; lipo -info "$APP/Antunes"; exit 1; }
+
+          # imusic icon check: actool compiles AppIcon*.png files into the
+          # .app. The built 180px icon must be the new imusic icon (dark
+          # blue corner), not the upstream light-gray one. Pixel read uses
+          # stdlib-only PNG decoding (no Pillow on the runner).
+          BUILT_ICON=$(find "$APP" -maxdepth 1 -name 'AppIcon60x60@3x.png' | head -n 1)
+          test -n "$BUILT_ICON" || { echo "built AppIcon60x60@3x.png not found; icon files in .app:"; ls "$APP" | grep -i icon || echo "(none)"; exit 1; }
+          python3 - "$BUILT_ICON" <<'PY'
+          import struct, sys, zlib
+          p = sys.argv[1]
+          d = open(p, 'rb').read()
+          assert d[:8] == b'\x89PNG\r\n\x1a\n', 'built icon is not a PNG'
+          pos, idat = 8, b''
+          w = h = bitdepth = ctype = interlace = 0
+          while pos < len(d):
+              ln = struct.unpack('>I', d[pos:pos+4])[0]
+              typ = d[pos+4:pos+8]
+              if typ == b'IHDR':
+                  w, h, bitdepth, ctype, _, _, interlace = struct.unpack('>IIBBBBB', d[pos+8:pos+21])
+              elif typ == b'IDAT':
+                  idat += d[pos+8:pos+8+ln]
+              elif typ == b'IEND':
+                  break
+              pos += 12 + ln
+          assert (w, h) == (180, 180), f'built icon is {w}x{h}, want 180x180'
+          assert bitdepth == 8 and interlace == 0 and ctype in (2, 6), f'unexpected PNG: bitdepth={bitdepth} interlace={interlace} colortype={ctype}'
+          ch = 3 if ctype == 2 else 4
+          raw = zlib.decompress(idat)
+          stride = w * ch
+          prev = bytearray(stride)
+          px = None
+          for y in range(h):
+              f = raw[y * (stride + 1)]
+              row = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+              if f == 1:
+                  for i in range(ch, stride): row[i] = (row[i] + row[i - ch]) & 255
+              elif f == 2:
+                  for i in range(stride): row[i] = (row[i] + prev[i]) & 255
+              elif f == 3:
+                  for i in range(stride):
+                      a = row[i - ch] if i >= ch else 0
+                      row[i] = (row[i] + ((a + prev[i]) >> 1)) & 255
+              elif f == 4:
+                  for i in range(stride):
+                      a = row[i - ch] if i >= ch else 0
+                      b = prev[i]
+                      c = prev[i - ch] if i >= ch else 0
+                      pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                      pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                      row[i] = (row[i] + pr) & 255
+              if y == 5:
+                  px = tuple(row[5 * ch:5 * ch + 3])
+              prev = row
+          print('built icon corner pixel (5,5):', px)
+          assert px is not None and px[0] < 100, f'icon corner is not imusic dark blue: {px} (upstream icon is light gray, R~223)'
+          print('imusic icon confirmed in built app')
+          PY
+
           rm -rf Payload Antunes.ipa
+
           mkdir Payload
+
           cp -R "$APP" Payload/
+
           zip -r -q Antunes.ipa Payload
+
           ls -l Antunes.ipa
+
           unzip -l Antunes.ipa | head -5
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: Antunes.ipa
-          path: Antunes.ipa
+          path: Antunes/Antunes.ipa
+          if-no-files-found: error
           retention-days: 30
