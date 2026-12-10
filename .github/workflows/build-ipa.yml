@@ -27,6 +27,27 @@ jobs:
       - name: Configure iOS build (default, CarPlay off)
         run: bash Scripts/configure-ios.sh
 
+      - name: Add missing album detail initializers (upstream 3.4 iOS fix)
+        run: |
+          cat > Sources/Kumone/AlbumDetailViewInitFix.swift << 'EOF'
+          // Upstream 3.4: AlbumDetailView / QQAlbumDetailView only have a synthesized
+          // memberwise init, which is private (both structs have private stored
+          // properties), so call sites in Navigation/SearchView/etc. cannot use it
+          // and the iOS app does not compile. Same fix the Gnoix plugin's bridge uses.
+          extension AlbumDetailView {
+              init(albumID: Int) {
+                  self.albumID = albumID
+              }
+          }
+
+          extension QQAlbumDetailView {
+              init(album: QQMusicAuth.AlbumSummary) {
+                  self.album = album
+              }
+          }
+          EOF
+          cat Sources/Kumone/AlbumDetailViewInitFix.swift
+
       - name: Build unsigned (Release, iphoneos, arm64)
         run: |
           xcodebuild -workspace ios/Antunes.xcworkspace \
