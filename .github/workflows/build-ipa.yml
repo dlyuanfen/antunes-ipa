@@ -173,10 +173,15 @@ jobs:
           # this single-universal iconset emits on this toolchain; the
           # @3x file is not emitted, see run #3) must be the new imusic
           # icon (dark blue corner), not the upstream light-gray one.
+          # NOTE: actool crushes PNGs (CgBI: raw-deflate IDAT, BGRA order),
+          # which a stdlib zlib decoder cannot read (run #4 died at
+          # zlib.decompress with "incorrect header check"). Normalize the
+          # built icon with sips first, then decode the standard PNG.
           # Pixel read uses stdlib-only PNG decoding (no Pillow on the runner).
           BUILT_ICON=$(find "$APP" -maxdepth 1 -name 'AppIcon60x60@2x.png' | head -n 1)
           test -n "$BUILT_ICON" || { echo "built AppIcon60x60@2x.png not found; icon files in .app:"; ls "$APP" | grep -i icon || echo "(none)"; exit 1; }
-          python3 - "$BUILT_ICON" <<'PY'
+          sips -s format png "$BUILT_ICON" --out /tmp/built_icon_120.png
+          python3 - /tmp/built_icon_120.png <<'PY'
           import struct, sys, zlib
           p = sys.argv[1]
           d = open(p, 'rb').read()
