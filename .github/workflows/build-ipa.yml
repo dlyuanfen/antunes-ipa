@@ -1,0 +1,66 @@
+name: Build Antunes IPA (iOS)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ANTUNES_REF: "3.4"
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out Antunes
+        uses: actions/checkout@v4
+        with:
+          repository: Anyu1014/Antunes
+          ref: ${{ env.ANTUNES_REF }}
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Configure iOS build (default, CarPlay off)
+        run: bash Scripts/configure-ios.sh
+
+      - name: Build unsigned (Release, iphoneos, arm64)
+        run: |
+          xcodebuild -workspace ios/Antunes.xcworkspace \
+            -scheme Antunes \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY= \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP=$(find build/DerivedData -name 'Antunes.app' -type d | head -n 1)
+          test -n "$APP" || { echo "Antunes.app not found"; exit 1; }
+          echo "App: $APP"
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")
+          echo "Bundle ID: $BUNDLE_ID"
+          echo "Version: $VERSION"
+          test "$BUNDLE_ID" = "com.antunes.app" || { echo "Unexpected bundle id: $BUNDLE_ID"; exit 1; }
+          lipo -info "$APP/Antunes" | grep -q arm64 || { echo "Binary is not arm64"; lipo -info "$APP/Antunes"; exit 1; }
+          rm -rf Payload Antunes.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -r -q Antunes.ipa Payload
+          ls -l Antunes.ipa
+          unzip -l Antunes.ipa | head -5
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Antunes.ipa
+          path: Antunes.ipa
+          retention-days: 30
