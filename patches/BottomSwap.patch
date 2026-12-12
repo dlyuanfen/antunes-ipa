@@ -42,7 +42,7 @@ index 1239b76..ae4320d 100644
          fadeTask?.cancel()
          let target = volume
          guard target > 0 else { return }
-@@ -271,6 +285,1098 @@ final class PlayerService: ObservableObject {
+@@ -271,6 +285,1221 @@ final class PlayerService: ObservableObject {
          let factor = Float(max(0, remaining / 0.3))
          applyOutputVolume(volume * factor)
      }
@@ -105,9 +105,10 @@ index 1239b76..ae4320d 100644
 +    // 频谱/EQ 给预装载 item 独立 store 的 tap（见 AudioSpectrum
 +    // DetachedTap），提升时 adopt，频谱/EQ 无缝跟过去。
 +    //
-+    // 预解析只走窄路径（本地文件→缓存→官方→自定义音源，镜像
-+    // resolveAndLoad 的顺序与设置）；跨官方/账号层/音质优先/FLAC
-+    // 下一首不预装载。预装载任何一步失败都放弃并回退 1.2.9 尾巴
++    // 预解析镜像 resolveAndLoad 的顺序与设置（本地文件→缓存→官方
++    // 含跨官方→账号层→自定义音源；自定义/账号模式走各自层）；
++    // 只有音质优先/FLAC 下一首不预装载。远程流静音预热缓冲后
++    // 暂停回零。预装载任何一步失败都放弃并回退 1.2.9 尾巴
 +    // 路径，绝不断档更不能闪退。
 +    private var nextPlayer = AVPlayer()
 +    private struct PreloadedNext {
@@ -131,6 +132,9 @@ index 1239b76..ae4320d 100644
 +        #endif
 +        let directCustomStream: CustomSourceResolver.ResolvedStream?
 +        let cachedStreamToSave: CachedStream?
++        /// 自定义落盘文件引用：Clip 释放会删文件，预装载期间必须持有，
++        /// 提升时转交 customPlaybackFile。
++        let customClip: CustomSourceAudioFiles.Clip?
 +    }
 +    private var preloadedNext: PreloadedNext?
 +    private var preloadTask: Task<Void, Never>?
@@ -160,12 +164,25 @@ index 1239b76..ae4320d 100644
 +                clearPreload(markFailed: false)
 +                return false
 +            }
-+            if remaining > crossfadeDuration { return true }
++            // 提前 300ms 启动新播放器（静音起播），淡化开始时它已经
++            // 真正在出声，起播延迟不变成断档；旧歌在确认前保持原音量。
++            if remaining > crossfadeDuration + 0.3 { return true }
 +            if pre.ready || pre.item.status == .readyToPlay {
 +                beginDualCrossfade(pre)
 +                return true
 +            }
-+            // 到过渡点还没就绪：放弃预装载，回退尾巴路径。
++            // 到过渡点还没就绪：先别放弃——静音播起来逼它加载，旧歌
++            // 继续全音量播，剩余 1.2 秒内就绪仍走双播放器淡化。
++            // 1.3.1 在这里直接放弃回退尾巴路径，IPA 冷沙盒远程流
++            // 暂停中不缓冲，几乎每次都中招（音质标签先变「未知」
++            // 再变「标准」就是尾巴 advance 重新解析的痕迹）。
++            if remaining > 1.2 {
++                if nextPlayer.rate == 0 {
++                    nextPlayer.volume = 0
++                    nextPlayer.play()
++                }
++                return true
++            }
 +            clearPreload(markFailed: true)
 +            return false
 +        }
@@ -182,8 +199,7 @@ index 1239b76..ae4320d 100644
 +              next.duration > crossfadeDuration + 5,
 +              !next.isCloud,
 +              selectedCustomStream == nil, !bypassLocalOnce,
-+              mode != .qualityPriority, mode != .accounts,
-+              activeOfficialPlatform(for: next, mode: mode) == nil
++              mode != .qualityPriority
 +        else { return false }
 +        startPreload(current: current, next: next)
 +        return true
@@ -236,6 +252,15 @@ index 1239b76..ae4320d 100644
 +            self.nextPlayer.volume = 0
 +            self.nextPlayer.automaticallyWaitsToMinimizeStalling = false
 +            self.nextPlayer.replaceCurrentItem(with: pre.item)
++            // 远程流必须静音播起来才真正加载/缓冲：暂停中的第二播放器
++            // AVFoundation 基本不给缓冲，item 状态长期停在 .unknown，
++            // 1.3.1 的前向缓冲/门槛调整因此没生效，IPA 每次都回退
++            // 尾巴路径。插件命中本地缓存文件所以没这个问题。静音预热
++            // 到缓冲足够后暂停并 seek 回 0（缓冲保留），过渡点 play
++            // 立刻出声。本地文件不用预热。
++            if pre.remoteURL != nil {
++                self.nextPlayer.play()
++            }
 +            // 等就绪+缓冲足够。超时/失败放弃预装载（maybeBeginCrossfade
 +            // 在过渡点也会兜底），回退尾巴路径。
 +            let deadline = ContinuousClock.now + .seconds(25)
@@ -247,6 +272,14 @@ index 1239b76..ae4320d 100644
 +                    let buffered = pre.item.loadedTimeRanges.first?.timeRangeValue.end.seconds ?? 0
 +                    if pre.item.isPlaybackLikelyToKeepUp || buffered >= 2
 +                        || (pre.remoteURL == nil) {
++                        if self.nextPlayer.rate > 0
++                            || self.nextPlayer.currentTime().seconds > 0.05 {
++                            self.nextPlayer.pause()
++                            _ = await self.nextPlayer.seek(to: .zero)
++                            guard !Task.isCancelled,
++                                  self.preloadGeneration == generation,
++                                  self.preloadedNext?.item === pre.item else { return }
++                        }
 +                        self.preloadedNext?.ready = true
 +                        self.preloadTask = nil
 +                        return
@@ -275,6 +308,12 @@ index 1239b76..ae4320d 100644
 +        let preferred = SettingsManager.shared.audioQuality
 +        let mode = PlaybackSources.shared.mode
 +        let accountScope = offlineAccountScope
++        // 与 resolveAndLoad 完全一致的官方层判定：跨官方匹配也预装载
++        // （1.3.1 把 activeOfficial != nil 的歌整首排除在预装载外，
++        // 这类歌在 IPA 上每次都走尾巴路径）。
++        let activeOfficial = activeOfficialPlatform(for: next, mode: mode)
++        let crossOfficial = activeOfficial.map { $0.source != trackSourcePlatform(next) } ?? false
++        let provider = activeOfficial ?? trackSourcePlatform(next).platform
 +        var url: URL?
 +        var servedQuality: String?
 +        var playingOffline = false
@@ -286,6 +325,7 @@ index 1239b76..ae4320d 100644
 +        var offlineLease: OfflinePlaybackLease?
 +        var directStream: CustomSourceResolver.ResolvedStream?
 +        var cachedStreamToSave: CachedStream?
++        var customClip: CustomSourceAudioFiles.Clip?
 +
 +        func bail() -> PreloadedNext? {
 +            if let cacheLease { releaseAudioCacheLease(cacheLease) }
@@ -296,6 +336,41 @@ index 1239b76..ae4320d 100644
 +            !Task.isCancelled && preloadGeneration == generation
 +                && resolveGeneration == resolveGen
 +                && currentTrack?.id == current.id
++        }
++        // 账号层（镜像 tryAccountLayer 的排除/排序/会员过滤，只取链
++        // 不装载）。不写 attemptedPlaybackSources：预装载失败后正常
++        // advance 重新解析时账号层还要能再试，不能被预解析消耗掉。
++        // 无损/FLAC 借源正常路径要整曲落盘走帧精确引擎，预装载跳过
++        // 该账号继续试下一个/自定义层。
++        func tryAccounts() async -> Bool {
++            guard mode.allowsAccounts else { return false }
++            let currentPlatform = trackSourcePlatform(next)
++            let active = AccountStore.shared.activePlatform
++            let excluded = mode.allowsOfficial && activeOfficial == nil
++                ? currentPlatform : active.source
++            var candidates = await PlaybackSources.shared.rankedAccounts(excluding: excluded)
++            if mode == .accounts {
++                candidates = candidates.filter { $0.isMember == true }
++            }
++            let query = next.name + " " + next.artistNames
++            for account in candidates {
++                guard stillValid() else { return false }
++                guard let resolved = try? await resolveSavedSource(
++                        account, track: next, query: query, preferred: preferred),
++                      !Self.isLosslessQuality(resolved.quality),
++                      resolved.url.pathExtension.lowercased() != "flac"
++                else { continue }
++                url = resolved.url
++                remoteURL = resolved.url.isFileURL ? nil : resolved.url
++                servedQuality = resolved.quality
++                borrowedPlatform = account.platform.displayTag
++                customSourcePlatform = nil
++                if resolved.durationSeconds > 0 {
++                    durationSeconds = resolved.durationSeconds
++                }
++                return true
++            }
++            return false
 +        }
 +
 +        // 1. 本地已下载文件。
@@ -324,8 +399,10 @@ index 1239b76..ae4320d 100644
 +            }
 +        }
 +
-+        // 2. 整首缓存。
-+        if url == nil, SettingsManager.shared.enableAudioCache {
++        // 2. 整首缓存。条件与 resolveAndLoad 的 cacheEnabled 一致：
++        // 自定义/账号模式先走各自层不查缓存，跨官方也不查。
++        if url == nil, SettingsManager.shared.enableAudioCache,
++           mode != .custom, mode != .accounts, activeOfficial == nil {
 +            let provider = trackSourcePlatform(next).platform
 +            let quality = preferred.atMost(in: AudioQuality.choices(for: provider)).rawValue
 +            if let cached = try? await AudioCache.shared.entry(for: next.id,
@@ -342,7 +419,22 @@ index 1239b76..ae4320d 100644
 +            }
 +        }
 +
-+        // 3. 自定义音源模式：命中即播的第一个候选。
++        // 3. 自定义音源模式：先同曲同档位已落盘的本地文件（与
++        // loadAlternateSource 一致），再命中即播的第一个候选。
++        if url == nil, mode == .custom {
++            let scope = accountScope ?? AccountStore.guestScope
++            if let clip = try? await CustomSourceResolver.sharedAudio(
++                    track: next, quality: preferred,
++                    accountScope: scope, createIfMissing: false) {
++                guard stillValid() else { return bail() }
++                if clip.descriptor.identity.format == .flac { return bail() }
++                url = clip.url
++                customClip = clip
++                servedQuality = clip.descriptor.identity.quality
++                borrowedPlatform = clip.script
++                customSourcePlatform = clip.platform
++            }
++        }
 +        if url == nil, mode == .custom {
 +            guard CustomSourceStore.shared.hasEnabledSources else { return bail() }
 +            let candidates = await CustomSourceResolver.availableQualities(
@@ -358,13 +450,22 @@ index 1239b76..ae4320d 100644
 +            directStream = stream
 +        }
 +
-+        // 4. 官方层；拿不到再试自定义（路径优先顺序，账号层跳过）。
++        // 4. 官方层（含跨官方匹配，与 resolveAndLoad 一致）；拿不到/
++        // 试听/FLAC 再按正常顺序试账号层、自定义层。账号模式直接
++        // 走账号层。1.3.1 跳过账号层且排除跨官方，预解析到的源/
++        // 音质与正常 advance 不一致，甚至整首不预装载。
++        if url == nil, mode == .accounts {
++            _ = await tryAccounts()
++            guard stillValid() else { return bail() }
++        }
 +        if url == nil, mode.allowsOfficial {
-+            let provider = trackSourcePlatform(next).platform
++            let officialTrack = crossOfficial
++                ? (try? await matchActiveOfficial(next, platform: provider)) : next
++            guard stillValid() else { return bail() }
 +            let official = await resolveOfficialPlayback(
-+                for: next, officialTrack: next, provider: provider,
-+                crossOfficial: false, preferred: preferred, strictTier: nil,
-+                activeOfficial: nil, generation: resolveGen)
++                for: next, officialTrack: officialTrack, provider: provider,
++                crossOfficial: crossOfficial, preferred: preferred, strictTier: nil,
++                activeOfficial: activeOfficial, generation: resolveGen)
 +            guard stillValid() else { return bail() }
 +            if let official, !official.isTrial, !official.isFLAC {
 +                url = official.url
@@ -375,10 +476,14 @@ index 1239b76..ae4320d 100644
 +                if let ms = official.data?.time, ms > 0 {
 +                    durationSeconds = TimeInterval(ms) / 1000
 +                }
-+                cachedStreamToSave = CachedStream(trackID: next.id, url: official.url,
-+                                                  timeMS: official.data?.time,
-+                                                  quality: official.servedQuality,
-+                                                  savedAt: Date())
++                if activeOfficial == nil {
++                    cachedStreamToSave = CachedStream(trackID: next.id, url: official.url,
++                                                      timeMS: official.data?.time,
++                                                      quality: official.servedQuality,
++                                                      savedAt: Date())
++                }
++            } else if await tryAccounts() {
++                guard stillValid() else { return bail() }
 +            } else if mode.allowsCustom, CustomSourceStore.shared.hasEnabledSources {
 +                let candidates = await CustomSourceResolver.availableQualities(
 +                    track: next, ceiling: preferred, firstFoundOnly: true)
@@ -419,7 +524,8 @@ index 1239b76..ae4320d 100644
 +            cacheLease: cacheLease, offlineLease: offlineLease,
 +            detachedTap: detachedTap,
 +            directCustomStream: directStream,
-+            cachedStreamToSave: cachedStreamToSave)
++            cachedStreamToSave: cachedStreamToSave,
++            customClip: customClip)
 +        #else
 +        return PreloadedNext(
 +            forTrackID: current.id, track: next, fromPlayNext: fromPlayNext,
@@ -430,7 +536,8 @@ index 1239b76..ae4320d 100644
 +            durationSeconds: durationSeconds, remoteURL: remoteURL,
 +            cacheLease: cacheLease, offlineLease: offlineLease,
 +            directCustomStream: directStream,
-+            cachedStreamToSave: cachedStreamToSave)
++            cachedStreamToSave: cachedStreamToSave,
++            customClip: customClip)
 +        #endif
 +    }
 +
@@ -540,7 +647,7 @@ index 1239b76..ae4320d 100644
 +        if let pending = pendingCachedStream, pending.trackID != track.id {
 +            pendingCachedStream = nil
 +        }
-+        customPlaybackFile = nil
++        customPlaybackFile = pre.customClip
 +        directCustomStream = pre.directCustomStream
 +        currentTrack = track
 +        QQMusicAuth.shared.recordPlay(track: track)
@@ -603,7 +710,10 @@ index 1239b76..ae4320d 100644
 +        persistState()
 +        Task { await loadLyrics(for: track, generation: resolveGen) }
 +
-+        // 真正重叠淡化：新歌已缓冲就绪，play 立刻出声。
++        // 真正重叠淡化：提前 300ms 静音起播新歌，确认它真正在出声
++        // （playing 且进度推进）后才开始淡出旧歌；确认前旧歌保持
++        // 原音量，起播延迟不变成断档。最长等 900ms，超时照常淡化
++        // （旧歌剩余不足，不能无限等）。
 +        engine.volume = 0
 +        engine.play()
 +        scrobbleStartIfNeeded()
@@ -612,8 +722,21 @@ index 1239b76..ae4320d 100644
 +        let equalPower = crossfadeEqualPower
 +        fadeTask?.cancel()
 +        crossfadeFadeTask?.cancel()
-+        let fadeStart = ContinuousClock.now
++        let holdUntil = ContinuousClock.now + .milliseconds(300)
++        let holdDeadline = ContinuousClock.now + .milliseconds(900)
 +        crossfadeFadeTask = Task { [weak self] in
++            while !Task.isCancelled {
++                let audible = await MainActor.run { () -> Bool in
++                    guard let self, self.crossfadeGeneration == generation else { return true }
++                    return self.engine.timeControlStatus == .playing
++                        && self.engine.currentTime().seconds > 0.02
++                }
++                if audible, ContinuousClock.now >= holdUntil { break }
++                if ContinuousClock.now >= holdDeadline { break }
++                try? await Task.sleep(nanoseconds: 10_000_000)
++            }
++            guard !Task.isCancelled else { return }
++            let fadeStart = ContinuousClock.now
 +            while !Task.isCancelled {
 +                try? await Task.sleep(nanoseconds: 16_000_000)
 +                guard !Task.isCancelled else { return }
@@ -1141,7 +1264,7 @@ index 1239b76..ae4320d 100644
      private var pendingAudioResourceLoader: CachingAudioResourceLoader?
      private var audioCacheLease: UUID?
      private var statusObservation: NSKeyValueObservation?
-@@ -373,6 +1468,33 @@ final class PlayerService: ObservableObject {
+@@ -373,6 +1602,33 @@ final class PlayerService: ObservableObject {
          }
          #endif
  
@@ -1175,7 +1298,7 @@ index 1239b76..ae4320d 100644
          timeObserver = engine.addPeriodicTimeObserver(
              forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main
          ) { [weak self] time in
-@@ -393,10 +1515,13 @@ final class PlayerService: ObservableObject {
+@@ -393,10 +1649,13 @@ final class PlayerService: ObservableObject {
                      self.progress = seconds
                      NowPlayingManager.shared.updateElapsed(seconds, rate: self.isPlaying ? 1 : 0)
                  }
@@ -1191,7 +1314,7 @@ index 1239b76..ae4320d 100644
                  }
                  if self.isPlaying, self.lastPlaybackCheckpoint.duration(to: .now) >= .seconds(20) {
                      self.persistState()
-@@ -409,22 +1534,6 @@ final class PlayerService: ObservableObject {
+@@ -409,22 +1668,6 @@ final class PlayerService: ObservableObject {
                  self?.isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
              }
          }
@@ -1214,7 +1337,7 @@ index 1239b76..ae4320d 100644
      }
  
      /// Set while the user drags the seek bar so the time observer doesn't fight the thumb.
-@@ -438,6 +1547,7 @@ final class PlayerService: ObservableObject {
+@@ -438,6 +1681,7 @@ final class PlayerService: ObservableObject {
                let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
          switch type {
          case .began:
@@ -1222,7 +1345,7 @@ index 1239b76..ae4320d 100644
              wasPlayingBeforeInterruption = isPlaying
              if isPlaying {
                  // The system already silenced us; sync our state and UI.
-@@ -550,6 +1660,7 @@ final class PlayerService: ObservableObject {
+@@ -550,6 +1794,7 @@ final class PlayerService: ObservableObject {
  
      func pause() {
          beginPlaybackIntent()
@@ -1230,7 +1353,7 @@ index 1239b76..ae4320d 100644
          fmRequestID = nil
          engine.pause()
          flacPlayer?.pause()
-@@ -596,6 +1707,7 @@ final class PlayerService: ObservableObject {
+@@ -596,6 +1841,7 @@ final class PlayerService: ObservableObject {
      }
  
      func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
@@ -1238,7 +1361,7 @@ index 1239b76..ae4320d 100644
          if let flacPlayer {
              flacPlayer.seek(to: seconds)
              progress = seconds
-@@ -1073,6 +2185,13 @@ final class PlayerService: ObservableObject {
+@@ -1073,6 +2319,13 @@ final class PlayerService: ObservableObject {
  
      private func startPlaying(_ track: Track,
                                localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0, quality: AudioQuality? = nil) {
@@ -1252,7 +1375,7 @@ index 1239b76..ae4320d 100644
          ExtraPlatformRouter.shared.restore(track)
          cachedStreamInUse = false
          // 只保留属于这一首的缓存地址（续播时由 autoResumeOnLaunchIfNeeded 预先放进来）。
-@@ -1543,6 +2662,7 @@ final class PlayerService: ObservableObject {
+@@ -1543,6 +2796,7 @@ final class PlayerService: ObservableObject {
          if isPlaying {
              engine.play()
              scrobbleStartIfNeeded()
@@ -1260,7 +1383,7 @@ index 1239b76..ae4320d 100644
          } else {
              endBackgroundTransitionTask()
          }
-@@ -2068,7 +3188,10 @@ final class PlayerService: ObservableObject {
+@@ -2068,7 +3322,10 @@ final class PlayerService: ObservableObject {
                  guard seconds.isFinite else { return }
                  if self.isPlaying, self.duration > 3 {
                      let remaining = self.duration - seconds
