@@ -42,7 +42,7 @@ index 1239b76..ae4320d 100644
          fadeTask?.cancel()
          let target = volume
          guard target > 0 else { return }
-@@ -271,6 +285,1097 @@ final class PlayerService: ObservableObject {
+@@ -271,6 +285,1098 @@ final class PlayerService: ObservableObject {
          let factor = Float(max(0, remaining / 0.3))
          applyOutputVolume(volume * factor)
      }
@@ -155,13 +155,13 @@ index 1239b76..ae4320d 100644
 +                clearPreload(markFailed: false)
 +                return false
 +            }
-+            if remaining > crossfadeDuration + 12 {
++            if remaining > crossfadeDuration + 25 {
 +                // 拖回去了：预装载作废，之后重新触发。
 +                clearPreload(markFailed: false)
 +                return false
 +            }
 +            if remaining > crossfadeDuration { return true }
-+            if pre.ready {
++            if pre.ready || pre.item.status == .readyToPlay {
 +                beginDualCrossfade(pre)
 +                return true
 +            }
@@ -177,7 +177,7 @@ index 1239b76..ae4320d 100644
 +            return true
 +        }
 +        let mode = PlaybackSources.shared.mode
-+        guard remaining <= crossfadeDuration + 10,
++        guard remaining <= crossfadeDuration + 20,
 +              remaining > crossfadeDuration + 1,
 +              next.duration > crossfadeDuration + 5,
 +              !next.isCloud,
@@ -245,7 +245,7 @@ index 1239b76..ae4320d 100644
 +                switch pre.item.status {
 +                case .readyToPlay:
 +                    let buffered = pre.item.loadedTimeRanges.first?.timeRangeValue.end.seconds ?? 0
-+                    if pre.item.isPlaybackLikelyToKeepUp || buffered >= 3
++                    if pre.item.isPlaybackLikelyToKeepUp || buffered >= 2
 +                        || (pre.remoteURL == nil) {
 +                        self.preloadedNext?.ready = true
 +                        self.preloadTask = nil
@@ -395,10 +395,11 @@ index 1239b76..ae4320d 100644
 +        }
 +
 +        guard let url, stillValid() else { return bail() }
-+        let asset = AVURLAsset(url: url)
++        let asset = AVURLAsset(url: url.isFileURL ? url : CDNHost.preferred(for: url))
 +        let assetTrack = await loadAudioTrack(from: asset, timeout: 2)
 +        guard stillValid() else { return bail() }
 +        let item = AVPlayerItem(asset: asset)
++        item.preferredForwardBufferDuration = 20
 +        #if os(iOS)
 +        var detachedTap: AudioSpectrum.DetachedTap?
 +        if let assetTrack,
@@ -1140,7 +1141,7 @@ index 1239b76..ae4320d 100644
      private var pendingAudioResourceLoader: CachingAudioResourceLoader?
      private var audioCacheLease: UUID?
      private var statusObservation: NSKeyValueObservation?
-@@ -373,6 +1467,33 @@ final class PlayerService: ObservableObject {
+@@ -373,6 +1468,33 @@ final class PlayerService: ObservableObject {
          }
          #endif
  
@@ -1174,7 +1175,7 @@ index 1239b76..ae4320d 100644
          timeObserver = engine.addPeriodicTimeObserver(
              forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main
          ) { [weak self] time in
-@@ -393,10 +1514,13 @@ final class PlayerService: ObservableObject {
+@@ -393,10 +1515,13 @@ final class PlayerService: ObservableObject {
                      self.progress = seconds
                      NowPlayingManager.shared.updateElapsed(seconds, rate: self.isPlaying ? 1 : 0)
                  }
@@ -1190,7 +1191,7 @@ index 1239b76..ae4320d 100644
                  }
                  if self.isPlaying, self.lastPlaybackCheckpoint.duration(to: .now) >= .seconds(20) {
                      self.persistState()
-@@ -409,22 +1533,6 @@ final class PlayerService: ObservableObject {
+@@ -409,22 +1534,6 @@ final class PlayerService: ObservableObject {
                  self?.isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
              }
          }
@@ -1213,7 +1214,7 @@ index 1239b76..ae4320d 100644
      }
  
      /// Set while the user drags the seek bar so the time observer doesn't fight the thumb.
-@@ -438,6 +1546,7 @@ final class PlayerService: ObservableObject {
+@@ -438,6 +1547,7 @@ final class PlayerService: ObservableObject {
                let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
          switch type {
          case .began:
@@ -1221,7 +1222,7 @@ index 1239b76..ae4320d 100644
              wasPlayingBeforeInterruption = isPlaying
              if isPlaying {
                  // The system already silenced us; sync our state and UI.
-@@ -550,6 +1659,7 @@ final class PlayerService: ObservableObject {
+@@ -550,6 +1660,7 @@ final class PlayerService: ObservableObject {
  
      func pause() {
          beginPlaybackIntent()
@@ -1229,7 +1230,7 @@ index 1239b76..ae4320d 100644
          fmRequestID = nil
          engine.pause()
          flacPlayer?.pause()
-@@ -596,6 +1706,7 @@ final class PlayerService: ObservableObject {
+@@ -596,6 +1707,7 @@ final class PlayerService: ObservableObject {
      }
  
      func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
@@ -1237,7 +1238,7 @@ index 1239b76..ae4320d 100644
          if let flacPlayer {
              flacPlayer.seek(to: seconds)
              progress = seconds
-@@ -1073,6 +2184,13 @@ final class PlayerService: ObservableObject {
+@@ -1073,6 +2185,13 @@ final class PlayerService: ObservableObject {
  
      private func startPlaying(_ track: Track,
                                localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0, quality: AudioQuality? = nil) {
@@ -1251,7 +1252,7 @@ index 1239b76..ae4320d 100644
          ExtraPlatformRouter.shared.restore(track)
          cachedStreamInUse = false
          // 只保留属于这一首的缓存地址（续播时由 autoResumeOnLaunchIfNeeded 预先放进来）。
-@@ -1543,6 +2661,7 @@ final class PlayerService: ObservableObject {
+@@ -1543,6 +2662,7 @@ final class PlayerService: ObservableObject {
          if isPlaying {
              engine.play()
              scrobbleStartIfNeeded()
@@ -1259,7 +1260,7 @@ index 1239b76..ae4320d 100644
          } else {
              endBackgroundTransitionTask()
          }
-@@ -2068,7 +3187,10 @@ final class PlayerService: ObservableObject {
+@@ -2068,7 +3188,10 @@ final class PlayerService: ObservableObject {
                  guard seconds.isFinite else { return }
                  if self.isPlaying, self.duration > 3 {
                      let remaining = self.duration - seconds
