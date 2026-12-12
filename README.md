@@ -1,18 +1,50 @@
-# antunes-ipa
+# imusic IPA — Antunes 的独立 App 版
 
-imusic 1.1.0 独立 App（未签名 IPA），上游 Antunes 3.1 + 插件 1.1.0 的 9 个补丁。
+把 Anyu1014/Antunes（聚合音乐客户端：网易云 / QQ / 酷狗 / 汽水 / 波点）
+做成独立 iOS App（未签名 IPA，自己签名安装）。桌面名 **imusic**，
+当前版本 **1.2.3**，与 Gnoix 插件版 imusic 同步。
 
-- 桌面名 imusic，版本 1.1.0，bundle id `com.antunes.app`
-- 功能与插件 1.1.0 一致：汽水登录修复、剪贴板导入/导出账号、播放路径自动优先、汽水模式连续播放、顶部胶囊上移、小房子胶囊 + 缩短播放条
-- 图标为 imusic 蓝紫音符（`AppIcon.appiconset/`）
-- 无签名：用 AltStore / Esign 重签后安装
+## 1.2.3 是什么
+
+基于 Antunes **3.6**，与插件版 1.2.3 同一套功能改动，只差底部位置：
+
+1. **底部导航折叠**：迷你播放栏向左收缩，竖屏导航折叠成与播放栏
+   同一排等高齐平的小房子胶囊（相距约一毫米），点一下向上弹出
+   竖排胶囊选板块（账号切换、搜索、主页、我的），点选/点外自动
+   收起。没有宿主底栏，歌词条+播放栏+小房子整体下移到屏幕
+   最下面贴安全区（`bottomOffset` 恢复上游 -14；横屏保持上游布局）。
+2. **汽水主页简单宫格**：听歌模式改回简单方块宫格，选中绿色填充。
+3. **AutoMix 交叉淡化（简化版）**：设置里 AutoMix 一组（开关默认开、
+   过渡长度 3/6/10 秒默认 6、跳过安静的开头、淡化曲线等功率/线性）。
+   手动切歌、单曲循环、睡眠定时、短歌（≤45 秒）、离线时不淡化。
+4. **关于页**：作者 dlyuanfen、仓库指向插件仓库、软件名 imusic。
+
+## 补丁链（patches/，按序套到 Antunes 3.6）
+
+| 补丁 | 作用 |
+|---|---|
+| `QishuiFix.patch` | 汽水防崩+简单宫格：验证 JS 与模式图标改从 `Bundle(for:)`/`Bundle.main`/`Kumone_KumoneCore.bundle` 多路查找，找不到也不崩；汽水主页改简单宫格 |
+| `BottomSwap.patch` | 底部互换+导航折叠+AutoMix 交叉淡化（与插件版同一补丁的 IPA 变体：`bottomOffset` -14 贴底、横屏恢复上游） |
+| `About.patch` | 关于页作者/仓库/名字/版本 |
+| `Sources/Kumone/AlbumDetailViewInitFix.swift` | 不是补丁：拷进上游树，补两个专辑详情构造器 |
+
+插件版的 `KumonePaths.patch`（宿主注入数据目录）和桥接文件
+`AntunesPluginBridge.swift` 不打：独立 App 有自己的沙盒，
+登录数据存 App 自己的 Library/Application Support/Kumone。
+
+汽水资源：上游 `ios/project.yml` 把 `Sources/Kumone/Resources`
+拷进 App，SwiftPM 还会嵌 `Kumone_KumoneCore.bundle`；
+`QishuiFix.patch` 的多路查找覆盖这两种落点。打包步骤里有断言：
+编出的 `.app` 里必须能找到验证 JS 和模式图标，找不到构建失败。
 
 ## 构建
 
-Actions → Build Antunes IPA (iOS) → Run workflow，跑完在 Artifacts 里下载 `Antunes.ipa`（保留 30 天）。
+GitHub Actions（`.github/workflows/build-ipa.yml`）：checkout 本仓库 +
+Antunes（tag `3.6`），换 imusic 图标，拷构造器修复文件，按上表套补丁，
+`Scripts/configure-ios.sh` 后 xcodebuild 未签名 Release，
+产物 `Antunes.ipa`（bundle id `com.antunes.app`，桌面名 imusic）。
+下载后用 AltStore / SideStore / Feather / ESign 重签安装。
 
-## 注意
+## 许可
 
-- 独立 App 与插件登录数据不互通：装好后重新登录，或用插件里的剪贴板导出、再在 App 里导入。
-- 没有 Gnoix 外壳：整个屏幕就是 App 自己。
-- 平滑过渡不在这一版（与插件 1.1.0 一致）。
+上游 Antunes 为 LGPL-3.0，本仓库同。

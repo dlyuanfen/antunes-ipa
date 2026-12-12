@@ -1,0 +1,1124 @@
+diff --git a/Sources/Kumone/Core/Player/PlayerServiceIOS.swift b/Sources/Kumone/Core/Player/PlayerServiceIOS.swift
+index 1239b76..dc2170d 100644
+--- a/Sources/Kumone/Core/Player/PlayerServiceIOS.swift
++++ b/Sources/Kumone/Core/Player/PlayerServiceIOS.swift
+@@ -248,7 +248,12 @@ final class PlayerService: ObservableObject {
+     }
+ 
+     /// 新歌起播：从 0 淡到用户音量，避免「砰」地一声直接满音量。
++    /// 交叉淡化已武装时，这里就是新歌真正出声的时刻：改走双播放器重叠淡化。
+     private func fadeIn(duration: TimeInterval = 0.32) {
++        if crossfadeArmed {
++            beginCrossfadeFade()
++            return
++        }
+         fadeTask?.cancel()
+         let target = volume
+         guard target > 0 else { return }
+@@ -271,6 +276,233 @@ final class PlayerService: ObservableObject {
+         let factor = Float(max(0, remaining / 0.3))
+         applyOutputVolume(volume * factor)
+     }
++
++    // MARK: - AutoMix 交叉淡化（简化版）
++
++    /// 设计：不预解析下一首（取链路径太复杂，自定义音源/官方/缓存各走各的），
++    /// 而是剩余时间 = 过渡长度时提前走正常自动切歌流程，同时把正在播的
++    /// 上一首整件移交给尾巴播放器继续出声；新歌按原流程解析装载，真正出声
++    /// 时（各装载路径共同的 `fadeIn()`）开始重叠淡化：尾巴淡出、新歌淡入。
++    /// 解析慢就少重叠几秒，解析超过剩余时间则上一首自然播完、新歌正常淡入，
++    /// 任何失败都退回原切歌行为，不额外制造静音空窗。
++    /// FLAC 上一首同理：整只 `FLACFilePlayer` 移交尾巴并摘掉全部回调，
++    /// 不依赖 onReadyToPlay 的触发时机（旧状态机错乱的坑在这里不存在：
++    /// 淡化只由新歌装载完成这一确定事件启动，尾巴只是被动衰减音量）。
++    private let tailPlayer = AVPlayer()
++    private var tailFLACPlayer: FLACFilePlayer?
++    /// 已提前切歌、等新歌出声开始淡化。
++    private var crossfadeArmed = false
++    /// 本次 startPlaying 是交叉淡化的提前切歌，不要取消尾巴。
++    private var crossfadeAdvanceInFlight = false
++    private var crossfadeGeneration = 0
++    private var crossfadeFadeTask: Task<Void, Never>?
++    private var crossfadeWatchdogTask: Task<Void, Never>?
++
++    private var crossfadeEnabled: Bool {
++        UserDefaults.standard.object(forKey: "automixCrossfadeEnabled") as? Bool ?? true
++    }
++    private var crossfadeDuration: TimeInterval {
++        let value = UserDefaults.standard.double(forKey: "automixCrossfadeDuration")
++        return [3, 6, 10].contains(value) ? value : 6
++    }
++    private var crossfadeSkipQuietIntro: Bool {
++        UserDefaults.standard.object(forKey: "automixCrossfadeSkipQuietIntro") as? Bool ?? true
++    }
++    private var crossfadeEqualPower: Bool {
++        (UserDefaults.standard.string(forKey: "automixCrossfadeCurve") ?? "equalPower") != "linear"
++    }
++
++    /// 剩余时间进入过渡窗口时尝试武装交叉淡化。不满足条件就什么都不做，
++    /// 播完走原 handleItemEnded 自动切歌。
++    private func maybeBeginCrossfade(remaining: TimeInterval) {
++        guard crossfadeEnabled, !crossfadeArmed, isPlaying, !isSwitchingTrack,
++              !isFMMode, !isTrial, repeatMode != .one,
++              sleepTimer.state == .inactive, !usesOfflineQueue,
++              duration > 45, remaining > 0.5, remaining <= crossfadeDuration,
++              currentTrack != nil else { return }
++        let hasNext = !playNextList.isEmpty
++            || currentIndex + 1 < activeQueue.count
++            || (repeatMode == .all && !activeQueue.isEmpty)
++        guard hasNext else { return }
++
++        // 先把上一首整件移交尾巴播放器，再走正常切歌；顺序不能反，
++        // startPlaying 会摘 endObserver、停 FLAC，但动不到尾巴。
++        if let flac = flacPlayer {
++            flac.onEnded = nil
++            flac.onReadyToPlay = nil
++            flac.onError = nil
++            flac.onDuration = nil
++            tailFLACPlayer = flac
++            flacPlayer = nil
++            flacTimer?.cancel()
++            flacTimer = nil
++        } else if let item = engine.currentItem {
++            engine.replaceCurrentItem(with: nil)
++            tailPlayer.replaceCurrentItem(with: item)
++            tailPlayer.volume = volume
++            tailPlayer.play()
++        } else {
++            return
++        }
++
++        crossfadeArmed = true
++        crossfadeAdvanceInFlight = true
++        crossfadeGeneration += 1
++        let generation = crossfadeGeneration
++        // 看门狗：新歌迟迟不出声（解析挂住/装载路径没走到 fadeIn）时
++        // 强制收掉尾巴，绝不让两首歌长时间叠着响。
++        crossfadeWatchdogTask?.cancel()
++        let watchdogSeconds = crossfadeDuration + 15
++        crossfadeWatchdogTask = Task { [weak self] in
++            try? await Task.sleep(nanoseconds: UInt64(watchdogSeconds * 1_000_000_000))
++            guard !Task.isCancelled else { return }
++            await MainActor.run {
++                guard let self, self.crossfadeGeneration == generation else { return }
++                self.cancelCrossfade()
++            }
++        }
++        advanceToNext(userInitiated: false)
++        // advanceToNext 没真正切歌（队列状态刚变）就立刻回退，别留尾巴空响。
++        if crossfadeAdvanceInFlight {
++            crossfadeAdvanceInFlight = false
++            cancelCrossfade()
++        }
++    }
++
++    /// 新歌已出声：尾巴淡出、新歌淡入，重叠长度取尾巴实际剩余与设定值的较小者。
++    private func beginCrossfadeFade() {
++        crossfadeArmed = false
++        crossfadeWatchdogTask?.cancel()
++        crossfadeWatchdogTask = nil
++        let generation = crossfadeGeneration
++        var tailRemaining = crossfadeDuration
++        if let tail = tailFLACPlayer, tail.duration > 0 {
++            tailRemaining = max(0, tail.duration - tail.position)
++        } else if let item = tailPlayer.currentItem {
++            let total = item.duration.seconds
++            let played = tailPlayer.currentTime().seconds
++            if total.isFinite, played.isFinite {
++                tailRemaining = max(0, total - played)
++            }
++        }
++        let fade = min(crossfadeDuration, max(tailRemaining, 0.3))
++        fadeTask?.cancel()
++        crossfadeFadeTask?.cancel()
++        let equalPower = crossfadeEqualPower
++        let steps = max(1, Int(fade / 0.03))
++        applyOutputVolume(0)
++        maybeSkipQuietIntro(generation: generation)
++        crossfadeFadeTask = Task { [weak self] in
++            for step in 1...steps {
++                try? await Task.sleep(nanoseconds: 30_000_000)
++                guard !Task.isCancelled else { return }
++                let x = Float(step) / Float(steps)
++                let inGain = equalPower ? sin(x * Float.pi / 2) : x
++                let outGain = equalPower ? cos(x * Float.pi / 2) : (1 - x)
++                let alive = await MainActor.run { () -> Bool in
++                    guard let self, self.crossfadeGeneration == generation else { return false }
++                    self.applyOutputVolume(self.volume * inGain)
++                    self.tailPlayer.volume = self.volume * outGain
++                    self.tailFLACPlayer?.setVolume(self.volume * outGain)
++                    return true
++                }
++                if !alive { return }
++            }
++            await MainActor.run {
++                guard let self, self.crossfadeGeneration == generation else { return }
++                self.stopCrossfadeTail()
++                self.applyOutputVolume(self.volume)
++            }
++        }
++    }
++
++    private func stopCrossfadeTail() {
++        tailPlayer.pause()
++        tailPlayer.replaceCurrentItem(with: nil)
++        tailFLACPlayer?.stop()
++        tailFLACPlayer = nil
++    }
++
++    /// 取消交叉淡化并恢复正常音量：暂停、手动切歌、拖动、中断都走这里，
++    /// 保证任何情况下不会留下叠响或音量被压住。
++    private func cancelCrossfade() {
++        crossfadeGeneration += 1
++        crossfadeArmed = false
++        crossfadeAdvanceInFlight = false
++        crossfadeFadeTask?.cancel()
++        crossfadeFadeTask = nil
++        crossfadeWatchdogTask?.cancel()
++        crossfadeWatchdogTask = nil
++        stopCrossfadeTail()
++        applyOutputVolume(volume)
++    }
++
++    /// 跳过安静的开头：只对本地文件做真实静音扫描（流媒体没法在不抢
++    /// 带宽的前提下可靠检测，保守不跳）。扫描在后台跑，命中且新歌还在
++    /// 开头几秒内才 seek，淡入音量还低，听感上就是从有声音处淡入。
++    private func maybeSkipQuietIntro(generation: Int) {
++        guard crossfadeSkipQuietIntro,
++              let asset = engine.currentItem?.asset as? AVURLAsset,
++              asset.url.isFileURL else { return }
++        let trackID = currentTrack?.id
++        Task.detached(priority: .utility) {
++            guard let silence = await Self.leadingSilenceSeconds(of: asset),
++                  silence >= 0.8, silence <= 8 else { return }
++            await MainActor.run {
++                guard self.crossfadeGeneration == generation,
++                      self.currentTrack?.id == trackID,
++                      self.isPlaying, self.progress < silence else { return }
++                self.engine.seek(to: CMTime(seconds: silence, preferredTimescale: 600),
++                                 toleranceBefore: .zero, toleranceAfter: .zero)
++            }
++        }
++    }
++
++    /// 本地文件开头静音时长（秒）。任何一步失败都返回 nil（不跳）。
++    private nonisolated static func leadingSilenceSeconds(of asset: AVURLAsset) async -> TimeInterval? {
++        guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
++              let reader = try? AVAssetReader(asset: asset) else { return nil }
++        let settings: [String: Any] = [
++            AVFormatIDKey: kAudioFormatLinearPCM,
++            AVSampleRateKey: 44_100,
++            AVNumberOfChannelsKey: 1,
++            AVLinearPCMBitDepthKey: 16,
++            AVLinearPCMIsFloatKey: false,
++            AVLinearPCMIsBigEndianKey: false,
++            AVLinearPCMIsNonInterleaved: false,
++        ]
++        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
++        guard reader.canAdd(output) else { return nil }
++        reader.add(output)
++        reader.timeRange = CMTimeRange(start: .zero,
++                                       duration: CMTime(seconds: 10, preferredTimescale: 600))
++        guard reader.startReading() else { return nil }
++        defer { reader.cancelReading() }
++        let threshold: Int16 = 300
++        var sampleIndex = 0
++        while let buffer = output.copyNextSampleBuffer() {
++            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
++            let length = CMBlockBufferGetDataLength(block)
++            guard length >= 2 else { continue }
++            var bytes = [UInt8](repeating: 0, count: length)
++            let status = bytes.withUnsafeMutableBytes { raw in
++                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length,
++                                           destination: raw.baseAddress!)
++            }
++            guard status == kCMBlockBufferNoErr else { return nil }
++            var offset = 0
++            while offset + 1 < length {
++                let sample = Int16(bitPattern: UInt16(bytes[offset])
++                                   | (UInt16(bytes[offset + 1]) << 8))
++                if sample > threshold || sample < -threshold {
++                    return TimeInterval(sampleIndex) / 44_100
++                }
++                sampleIndex += 1
++                offset += 2
++            }
++        }
++        return nil
++    }
+     private var pendingAudioResourceLoader: CachingAudioResourceLoader?
+     private var audioCacheLease: UUID?
+     private var statusObservation: NSKeyValueObservation?
+@@ -393,10 +625,13 @@ final class PlayerService: ObservableObject {
+                     self.progress = seconds
+                     NowPlayingManager.shared.updateElapsed(seconds, rate: self.isPlaying ? 1 : 0)
+                 }
+-                // 末尾 3 秒预取下一首；最后 0.3 秒顺手做渐弱。
++                // 进入过渡窗口先尝试交叉淡化；不满足条件时最后 0.3 秒渐弱照旧。
+                 if self.isPlaying, self.duration > 3 {
+                     let remaining = self.duration - seconds
+-                    self.fadeOutIfNeeded(remaining: remaining)
++                    self.maybeBeginCrossfade(remaining: remaining)
++                    if !self.crossfadeArmed {
++                        self.fadeOutIfNeeded(remaining: remaining)
++                    }
+                 }
+                 if self.isPlaying, self.lastPlaybackCheckpoint.duration(to: .now) >= .seconds(20) {
+                     self.persistState()
+@@ -438,6 +673,7 @@ final class PlayerService: ObservableObject {
+               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+         switch type {
+         case .began:
++            cancelCrossfade()
+             wasPlayingBeforeInterruption = isPlaying
+             if isPlaying {
+                 // The system already silenced us; sync our state and UI.
+@@ -550,6 +786,7 @@ final class PlayerService: ObservableObject {
+ 
+     func pause() {
+         beginPlaybackIntent()
++        cancelCrossfade()
+         fmRequestID = nil
+         engine.pause()
+         flacPlayer?.pause()
+@@ -596,6 +833,7 @@ final class PlayerService: ObservableObject {
+     }
+ 
+     func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
++        cancelCrossfade()
+         if let flacPlayer {
+             flacPlayer.seek(to: seconds)
+             progress = seconds
+@@ -1073,6 +1311,13 @@ final class PlayerService: ObservableObject {
+ 
+     private func startPlaying(_ track: Track,
+                               localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0, quality: AudioQuality? = nil) {
++        // 交叉淡化的提前切歌保留尾巴；其余任何起播（手动切歌/点歌/失败跳歌）
++        // 都先收掉尾巴并恢复音量，绝不叠响。
++        if crossfadeAdvanceInFlight {
++            crossfadeAdvanceInFlight = false
++        } else {
++            cancelCrossfade()
++        }
+         ExtraPlatformRouter.shared.restore(track)
+         cachedStreamInUse = false
+         // 只保留属于这一首的缓存地址（续播时由 autoResumeOnLaunchIfNeeded 预先放进来）。
+@@ -1543,6 +1788,7 @@ final class PlayerService: ObservableObject {
+         if isPlaying {
+             engine.play()
+             scrobbleStartIfNeeded()
++            fadeIn()
+         } else {
+             endBackgroundTransitionTask()
+         }
+@@ -2068,7 +2314,10 @@ final class PlayerService: ObservableObject {
+                 guard seconds.isFinite else { return }
+                 if self.isPlaying, self.duration > 3 {
+                     let remaining = self.duration - seconds
+-                    self.fadeOutIfNeeded(remaining: remaining)
++                    self.maybeBeginCrossfade(remaining: remaining)
++                    if !self.crossfadeArmed {
++                        self.fadeOutIfNeeded(remaining: remaining)
++                    }
+                 }
+                 self.updateLyricsCursor(at: seconds)
+                 if abs(seconds - self.progress) > 0.45 {
+diff --git a/Sources/Kumone/Features/Detail/PlaylistDetailView.swift b/Sources/Kumone/Features/Detail/PlaylistDetailView.swift
+index f5a1a9a..1b0b60d 100644
+--- a/Sources/Kumone/Features/Detail/PlaylistDetailView.swift
++++ b/Sources/Kumone/Features/Detail/PlaylistDetailView.swift
+@@ -427,8 +427,12 @@ struct PlaylistDetailView: View {
+             // 免得同一页出现两个入口。
+             if landscapeLeftWidth == nil {
+                 GeometryReader { geo in
+-                    let clearance = miniPlayerFrame.map { max(0, geo.frame(in: .global).maxY - $0.minY) }
+-                        ?? floatingChromeClearance ?? Theme.Layout.playerChromeClearance
++                    // imusic 互换后播放栏在导航排下方，定位按钮要避开整组
++                    // chrome，取播放栏顶边与整组 clearance 的较大者。
++                    let clearance = max(
++                        miniPlayerFrame.map { max(0, geo.frame(in: .global).maxY - $0.minY) } ?? 0,
++                        floatingChromeClearance ?? Theme.Layout.playerChromeClearance
++                    )
+                     currentTrackLocator
+                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                         .padding(.trailing, 16)
+diff --git a/Sources/Kumone/Features/IOSMainWindow.swift b/Sources/Kumone/Features/IOSMainWindow.swift
+index 234d3d2..876845a 100644
+--- a/Sources/Kumone/Features/IOSMainWindow.swift
++++ b/Sources/Kumone/Features/IOSMainWindow.swift
+@@ -413,16 +413,47 @@ public struct IOSMainWindow: View {
+             let gap: CGFloat = 10
+             let layout = horizontal
+                 ? AnyLayout(HStackLayout(spacing: gap))
+-                : AnyLayout(VStackLayout(spacing: Theme.Layout.FloatingChrome.barSpacing))
++                : AnyLayout(VStackLayout(alignment: .leading,
++                                         spacing: Theme.Layout.FloatingChrome.barSpacing))
+             // 横屏关歌词时平分；开歌词则保留原来的 46:54。
+             let playerWidth = equalWidth
+                 ? max(0, (size.width - sideInset * 2 - gap) / 2)
+                 : max(240, size.width * 0.46 - sideInset)
+             let barHeight = Theme.Layout.FloatingChrome.tabBarHeight
++            // IPA 版没有宿主底栏：恢复上游 -14，歌词条+播放栏+小房子
++            // 整体下移到屏幕最下面，往 34pt Home Indicator 区里扎 14pt
++            // 贴安全区；clearance 公式引用 bottomOffset，会自动跟着变。
++            // 横屏保持上游 landscapeBottomInset。
+             let bottomOffset: CGFloat = -14
+             let landscapeBottomInset: CGFloat = 20
+-            let chromeHeight = barHeight + (!horizontal && hasTrack && showsBottomBar
+-                ? Theme.Layout.FloatingChrome.miniPlayerHeight + Theme.Layout.FloatingChrome.barSpacing : 0)
++            // imusic 1.2.2：竖屏导航折叠成小房子胶囊，与播放栏同一排等高
++            // 齐平（播放栏向左收缩让位，相距约一毫米），不再额外占一排。
++            // clearance 只按实际占位算：有歌词条时歌词排仍占位；没歌词时
++            // 只有胶囊那一排（与播放栏同高）。
++            let lyricSlot = lyricsOpen && hasTrack
++            let foldedNav = !horizontal && showsBottomNavigation
++            // 折叠时播放栏宽度 = 整行减去小房子胶囊和一毫米缝；尺寸还没
++            // 补进来（首帧为 0）时不钉宽度，避免闪成 0 宽。
++            let foldedPlayerWidth: CGFloat? = foldedNav && size.width > 0
++                ? max(0, size.width - sideInset * 2 - FoldedNavSlot.capsuleWidth - 3)
++                : nil
++            let chromeHeight: CGFloat = {
++                if horizontal { return barHeight }
++                var height: CGFloat = 0
++                if hasTrack { height += Theme.Layout.FloatingChrome.miniPlayerHeight }
++                if showsBottomBar {
++                    if foldedNav {
++                        if lyricSlot {
++                            height += Theme.Layout.FloatingChrome.barSpacing + barHeight
++                        } else if !hasTrack {
++                            height += Theme.Layout.FloatingChrome.miniPlayerHeight
++                        }
++                    } else {
++                        height += (hasTrack ? Theme.Layout.FloatingChrome.barSpacing : 0) + barHeight
++                    }
++                }
++                return height
++            }()
+             let clearance = isReadingConversation
+                 ? 0
+                 : (hasTrack || showsBottomBar
+@@ -457,47 +488,61 @@ public struct IOSMainWindow: View {
+             .overlay(alignment: .bottom) {
+                 Group {
+                 if !isReadingConversation {
++                ZStack(alignment: .bottomTrailing) {
+                 layout {
+-                    if hasTrack {
+-                        IOSMiniPlayerBar(presentation: .legacyOverlay,
+-                                         overlayHeight: horizontal || playerOnly ? barHeight : nil,
+-                                         morphNamespace: horizontal ? barGlass : nil)
+-                            .nowPlayingTransitionSource(in: nowPlayingTransition)
+-                            .frame(width: horizontal ? playerWidth : nil)
+-                            // 把播放条中线报给详情页，横屏封面据此决定高度。
+-                            .background {
+-                                GeometryReader { proxy in
+-                                    Color.clear.preference(
+-                                        key: MiniPlayerFramePreference.self,
+-                                        value: proxy.frame(in: .global)
+-                                    )
+-                                }
+-                            }
+-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+-                    }
+-
+-                    if showsBottomBar {
+-                        GeometryReader { bottom in
+-                            // 底栏展开状态关在这一层：动画帧只重画底栏，不再带着
+-                            // 上面四个板块的页面一起重算（卡死根因）。
+-                            BottomBarSlot { expanded, morphing in
+-                                bottomBar(width: bottom.size.width,
+-                                          tabBarExpanded: expanded,
+-                                          morphing: morphing,
+-                                          // 横屏：两片玻璃要和迷你播放条待在同一个
+-                                          // 容器里才会互相吸；容器由外层统一提供。
+-                                          wrapsGlassContainer: !horizontal)
+-                            }
++                    if horizontal {
++                        miniPlayerSlot(hasTrack: hasTrack, horizontal: horizontal,
++                                       playerOnly: playerOnly, barHeight: barHeight,
++                                       playerWidth: playerWidth)
++                        bottomBarSlot(showsBottomBar: showsBottomBar, horizontal: horizontal,
++                                      equalWidth: equalWidth, playerWidth: playerWidth,
++                                      barHeight: barHeight)
++                    } else if foldedNav {
++                        // 导航折叠成小房子胶囊（见 FoldedNavSlot），与播放栏
++                        // 同排齐平；歌词条开启时歌词胶囊在上面单独占一排。
++                        if lyricSlot {
++                            lyricRowSlot(barHeight: barHeight)
+                         }
+-                        .frame(width: equalWidth ? playerWidth : nil, height: barHeight)
++                        miniPlayerSlot(hasTrack: hasTrack, horizontal: horizontal,
++                                       playerOnly: playerOnly, barHeight: barHeight,
++                                       playerWidth: playerWidth,
++                                       foldedWidth: foldedPlayerWidth)
++                    } else {
++                        bottomBarSlot(showsBottomBar: showsBottomBar, horizontal: horizontal,
++                                      equalWidth: equalWidth, playerWidth: playerWidth,
++                                      barHeight: barHeight)
++                        miniPlayerSlot(hasTrack: hasTrack, horizontal: horizontal,
++                                       playerOnly: playerOnly, barHeight: barHeight,
++                                       playerWidth: playerWidth)
++                    }
++                }
++                // 折叠布局下 chrome 占位内的空隙（歌词排与播放栏之间等）也吃
++                // 点击，别让点击漏到底下的内容上（同上游底栏整行背景的做法）。
++                .background {
++                    if foldedNav {
++                        Color.clear.contentShape(Rectangle()).onTapGesture {}
+                     }
+                 }
+                 // 横屏时播放控制器就在底栏左边一格，让它和歌词/板块胶囊进同一个
+                 // 玻璃容器 —— 按住放大时它们会像原生底栏那样连出一道颈。
+                 .modifier(PlayerGlassMerger(enabled: horizontal))
+                 .padding(.horizontal, sideInset)
+-                // 横屏从屏幕底量 20pt，和竖屏的 34pt 安全区减去 14pt 一致。
++                // 竖屏 bottomOffset 为 -14，整组 chrome 下移贴到屏幕最下面；
++                // 横屏走上游 landscapeBottomInset。
+                 .padding(.bottom, isLandscape ? landscapeBottomInset : bottomOffset)
++
++                if foldedNav {
++                    FoldedNavSlot(items: visibleTabItems,
++                                  selection: $selectedTab,
++                                  activeTab: activeTab,
++                                  dark: resolvedColorScheme == .dark,
++                                  namespace: barGlass,
++                                  sideInset: sideInset,
++                                  bottomPadding: bottomOffset) { tab in
++                        popToRoot(tab)
++                    }
++                }
++                }
+                 }
+                 }
+                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+@@ -509,7 +554,6 @@ public struct IOSMainWindow: View {
+                 }
+                 // 键盘可覆盖两条底栏，但不改变它们的位置或横竖布局。
+                 .ignoresSafeArea(.keyboard, edges: .bottom)
+-                .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
+             }
+             // 整屏底色：横屏左右两条安全区（刘海/圆角那两块）露的是窗口色，
+             // 铺一层当前 tab 的底色并 ignore 安全区，才能和页面里一致。
+@@ -518,6 +562,70 @@ public struct IOSMainWindow: View {
+         .animation(AppAnimation.standard, value: player.hasCurrentTrack)
+     }
+ 
++    // imusic 1.2.0：竖屏底部两排互换——导航排在上、迷你播放栏贴最底；
++    // 横屏保持上游原样（播放栏左、导航右，玻璃合并与详情页偏移都按此写的）。
++    // 两块抽成函数按 horizontal 决定顺序；总高度/间距/clearance 公式不变。
++    @ViewBuilder
++    private func miniPlayerSlot(hasTrack: Bool, horizontal: Bool,
++                                playerOnly: Bool, barHeight: CGFloat,
++                                playerWidth: CGFloat,
++                                foldedWidth: CGFloat? = nil) -> some View {
++        if hasTrack {
++            IOSMiniPlayerBar(presentation: .legacyOverlay,
++                             overlayHeight: horizontal || playerOnly ? barHeight : nil,
++                             morphNamespace: horizontal ? barGlass : nil)
++                .nowPlayingTransitionSource(in: nowPlayingTransition)
++                .frame(width: horizontal ? playerWidth : foldedWidth)
++                // 把播放条中线报给详情页，横屏封面据此决定高度。
++                .background {
++                    GeometryReader { proxy in
++                        Color.clear.preference(
++                            key: MiniPlayerFramePreference.self,
++                            value: proxy.frame(in: .global)
++                        )
++                    }
++                }
++                .transition(.move(edge: .bottom).combined(with: .opacity))
++        }
++    }
++
++    @ViewBuilder
++    private func bottomBarSlot(showsBottomBar: Bool, horizontal: Bool,
++                               equalWidth: Bool, playerWidth: CGFloat,
++                               barHeight: CGFloat) -> some View {
++        if showsBottomBar {
++            GeometryReader { bottom in
++                // 底栏展开状态关在这一层：动画帧只重画底栏，不再带着
++                // 上面四个板块的页面一起重算（卡死根因）。
++                BottomBarSlot { expanded, morphing in
++                    bottomBar(width: bottom.size.width,
++                              tabBarExpanded: expanded,
++                              morphing: morphing,
++                              // 横屏：两片玻璃要和迷你播放条待在同一个
++                              // 容器里才会互相吸；容器由外层统一提供。
++                              wrapsGlassContainer: !horizontal)
++                }
++            }
++            .frame(width: equalWidth ? playerWidth : nil, height: barHeight)
++        }
++    }
++
++    // imusic 1.2.2：竖屏导航折叠后，歌词条在播放栏上面单独占一排，整行宽。
++    // 整块胶囊吃点击且点了没反应：LyricStripPill 内部 allowsHitTesting(false)，
++    // 上游底栏靠外层 contentShape + onTapGesture 防穿透，折叠布局漏了这层时
++    // 点击会穿到下面的歌单（点中第一首，播放跳回队列头）。
++    @ViewBuilder
++    private func lyricRowSlot(barHeight: CGFloat) -> some View {
++        LyricStripPill(morphing: false)
++            .frame(maxWidth: .infinity)
++            .frame(height: barHeight)
++            .clipShape(Capsule(style: .continuous))
++            .contentShape(Capsule(style: .continuous))
++            .nativeGlassCapsule()
++            .glassMorphID("lyric", in: barGlass)
++            .onTapGesture {}
++    }
++
+     /// The bottom row, laid out the way Android's `.bar-row` does it. The two
+     /// slots have complementary widths that add up to the row, so they animate
+     /// against each other: one grows exactly as much as the other shrinks.
+@@ -1015,6 +1123,306 @@ private struct BottomBarSlot<Content: View>: View {
+     }
+ }
+ 
++/// 快速切换账号弹层内容：「我的」页顶栏 person.2 与底部小房子弹出选项
++/// 共用同一份（imusic 1.2.2 抽出），账号列表与切换动作都是上游原实现。
++private struct QuickAccountPopoverContent: View {
++    @Binding var isPresented: Bool
++    @EnvironmentObject private var account: AccountStore
++    @ObservedObject private var qqAuth = QQMusicAuth.shared
++    @ObservedObject private var extraAuth = ExtraPlatformAuthStore.shared
++
++    private struct QuickAccountItem: Identifiable {
++        let id: String
++        let nickname: String
++        let platformLabel: String
++        let avatarURL: URL?
++        let isActive: Bool
++        /// 这份保存的登录已经被平台判成过期，需要在名字后面提示重新登录。
++        var isExpired: Bool = false
++        let onSelect: () -> Void
++    }
++
++    private var quickAccountItems: [QuickAccountItem] {
++        var items: [QuickAccountItem] = []
++        for saved in account.savedAccounts {
++            let isActive = account.hasAuthCookie && account.authenticatedAccountID == saved.id
++            items.append(QuickAccountItem(
++                id: "ne:\(saved.id)",
++                nickname: saved.nickname.isEmpty ? "网易云账号" : saved.nickname,
++                platformLabel: "网易云",
++                avatarURL: saved.avatarUrl?.resizedImageURL(80),
++                isActive: isActive,
++                isExpired: AccountSessionHealth.isExpired(platform: .netease, id: String(saved.id)),
++                onSelect: {
++                    isPresented = false
++                    guard !isActive else { return }
++                    Task {
++                        do {
++                            try await account.switchSavedAccount(saved.id)
++                        } catch {
++                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
++                        }
++                    }
++                }
++            ))
++        }
++        for saved in qqAuth.savedAccounts {
++            let isActive = !account.hasAuthCookie && qqAuth.isLoggedIn && qqAuth.uin == saved.id
++            items.append(QuickAccountItem(
++                id: "qq:\(saved.id)",
++                nickname: saved.nickname.isEmpty ? "QQ音乐用户" : saved.nickname,
++                platformLabel: "QQ 音乐",
++                avatarURL: URL(string: saved.avatarURL),
++                isActive: isActive,
++                isExpired: AccountSessionHealth.isExpired(platform: .qq, id: saved.id),
++                onSelect: {
++                    isPresented = false
++                    guard !isActive else { return }
++                    Task {
++                        do {
++                            try await qqAuth.switchAccount(saved.id)
++                            await qqAuth.refreshLibrary()
++                            ToastCenter.shared.show("已切换至 QQ 音乐")
++                        } catch {
++                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
++                        }
++                    }
++                }
++            ))
++        }
++        for saved in extraAuth.savedAccounts {
++            let isActive = !account.hasAuthCookie && !qqAuth.isLoggedIn && extraAuth.isLoggedIn && extraAuth.activeAccountID == saved.id
++            items.append(QuickAccountItem(
++                id: "ex:\(saved.id)",
++                nickname: saved.nickname.isEmpty ? "\(saved.platform.displayName)用户" : saved.nickname,
++                platformLabel: saved.platform.displayName,
++                avatarURL: URL(string: saved.avatarURL),
++                isActive: isActive,
++                isExpired: AccountSessionHealth.isExpired(platform: saved.platform, id: saved.userID),
++                onSelect: {
++                    isPresented = false
++                    guard !isActive else { return }
++                    Task {
++                        do {
++                            try await extraAuth.switchAccount(saved.id)
++                            ToastCenter.shared.show("已切换至 \(saved.platform.displayName)")
++                        } catch {
++                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
++                        }
++                    }
++                }
++            ))
++        }
++        return items.sorted { lhs, rhs in
++            if lhs.isActive != rhs.isActive { return lhs.isActive }
++            return false
++        }
++    }
++
++    var body: some View {
++        let content = VStack(spacing: 2) {
++            if quickAccountItems.isEmpty {
++                Text("暂无已登录账号")
++                    .font(.system(size: 13))
++                    .foregroundStyle(.secondary)
++                    .frame(maxWidth: .infinity)
++                    .padding(.vertical, 12)
++            } else {
++                ForEach(quickAccountItems) { item in
++                    Button(action: item.onSelect) {
++                        HStack(spacing: 10) {
++                            if let avatarURL = item.avatarURL {
++                                CachedAsyncImage(url: avatarURL, animated: false)
++                                    .frame(width: 30, height: 30)
++                                    .clipShape(Circle())
++                            } else {
++                                Image(systemName: "person.crop.circle.fill")
++                                    .resizable()
++                                    .scaledToFit()
++                                    .frame(width: 30, height: 30)
++                                    .foregroundStyle(.secondary)
++                            }
++                            VStack(alignment: .leading, spacing: 2) {
++                                Text(item.nickname)
++                                    .font(.system(size: 14, weight: .semibold))
++                                    .foregroundStyle(.primary)
++                                    .lineLimit(1)
++                                if item.isExpired {
++                                    Text("（登录过期，请重新登录）")
++                                        .font(.system(size: 11))
++                                        .foregroundStyle(.orange)
++                                        .lineLimit(1)
++                                }
++                                Text(item.platformLabel)
++                                    .font(.system(size: 11))
++                                    .foregroundStyle(.secondary)
++                                    .lineLimit(1)
++                            }
++                            Spacer(minLength: 4)
++                            if item.isActive {
++                                Image(systemName: "checkmark")
++                                    .font(.system(size: 13, weight: .semibold))
++                                    .foregroundStyle(Theme.accent)
++                            }
++                        }
++                        .padding(.horizontal, 10)
++                        .padding(.vertical, 9)
++                        .frame(maxWidth: .infinity, alignment: .leading)
++                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
++                    }
++                    .buttonStyle(.plain)
++                }
++            }
++        }
++        .padding(6)
++        .frame(width: 244)
++
++        if #available(iOS 16.4, *) {
++            content.presentationCompactAdaptation(.popover)
++        } else {
++            content
++        }
++    }
++}
++
++/// imusic 1.2.2：竖屏导航折叠。小房子胶囊与播放栏同一排等高齐平
++/// （播放栏向左收缩，相距约一毫米），点一下向上弹出竖排选项胶囊：
++/// 账号切换、搜索、主页、我的（只列设置里开启的板块）。图标样式与
++/// 配色全部原生原样。展开状态关在这一层，动画帧只重画它自己
++/// （同 BottomBarSlot 的理由）。
++private struct FoldedNavSlot: View {
++    /// 小房子胶囊尺寸：宽 68、高与迷你播放栏一致，两者齐平。
++    static let capsuleWidth: CGFloat = 68
++    static let capsuleHeight: CGFloat = Theme.Layout.FloatingChrome.miniPlayerHeight
++
++    let items: [GlassTabBar.Item]
++    @Binding var selection: IOSTab
++    let activeTab: IOSTab
++    let dark: Bool
++    let namespace: Namespace.ID
++    let sideInset: CGFloat
++    let bottomPadding: CGFloat
++    var onReselect: (IOSTab) -> Void = { _ in }
++
++    @State private var expanded = false
++    @State private var showAccountPopover = false
++
++    private let spring = Animation.spring(response: 0.38, dampingFraction: 0.82)
++
++    /// 弹出选项顺序（账号切换单独排在最上面）：搜索、主页、我的。
++    private var orderedItems: [GlassTabBar.Item] {
++        [IOSTab.search, .home, .library].compactMap { tab in
++            items.first { $0.tab == tab }
++        }
++    }
++
++    var body: some View {
++        ZStack(alignment: .bottomTrailing) {
++            if expanded {
++                // 点选项外收起：展开期间整屏先接住这一下点击。
++                Color.clear
++                    .contentShape(Rectangle())
++                    .onTapGesture { setExpanded(false) }
++            }
++
++            VStack(alignment: .trailing,
++                   spacing: Theme.Layout.FloatingChrome.barSpacing) {
++                if expanded {
++                    optionsCapsule
++                        .transition(.scale(scale: 0.55, anchor: .bottom)
++                            .combined(with: .opacity))
++                }
++                houseCapsule
++            }
++            .padding(.trailing, sideInset)
++            .padding(.bottom, bottomPadding)
++        }
++        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
++        .onChange(of: selection) { _ in
++            if expanded { setExpanded(false) }
++        }
++    }
++
++    private func setExpanded(_ next: Bool) {
++        withAnimation(spring) { expanded = next }
++    }
++
++    private var houseCapsule: some View {
++        Button {
++            setExpanded(!expanded)
++        } label: {
++            Image(systemName: "house")
++                .font(.system(size: 23, weight: .semibold))
++                .symbolVariant(.fill)
++                .foregroundStyle(Theme.accent)
++                .frame(width: Self.capsuleWidth, height: Self.capsuleHeight)
++                .overlay {
++                    Capsule(style: .continuous)
++                        .strokeBorder(.white.opacity(dark ? 0.08 : 0.22), lineWidth: 0.5)
++                }
++                .contentShape(Capsule(style: .continuous))
++        }
++        .buttonStyle(.plain)
++        .nativeGlassCapsule()
++        .glassMorphID("nav", in: namespace)
++        .accessibilityLabel(expanded ? "收起导航" : "展开导航")
++        // 账号切换与「我的」页顶栏 person.2 同一个入口、同一份内容。
++        .popover(isPresented: $showAccountPopover,
++                 attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
++            QuickAccountPopoverContent(isPresented: $showAccountPopover)
++        }
++    }
++
++    private var optionsCapsule: some View {
++        VStack(spacing: 4) {
++            Button {
++                setExpanded(false)
++                showAccountPopover = true
++            } label: {
++                Image(systemName: "person.2")
++                    .font(.system(size: 23, weight: .semibold))
++                    .foregroundStyle(Color.primary.opacity(0.8))
++                    .frame(width: 56, height: 56)
++                    .contentShape(Rectangle())
++            }
++            .buttonStyle(.plain)
++            .accessibilityLabel("快速切换账号")
++
++            ForEach(orderedItems) { item in
++                let isCurrent = item.tab == activeTab
++                Button {
++                    if isCurrent {
++                        onReselect(item.tab)
++                    } else {
++                        selection = item.tab
++                    }
++                    setExpanded(false)
++                } label: {
++                    Image(systemName: item.icon)
++                        .font(.system(size: 23, weight: .semibold))
++                        .symbolVariant(isCurrent ? .fill : .none)
++                        .foregroundStyle(isCurrent
++                                         ? AnyShapeStyle(Theme.accent)
++                                         : AnyShapeStyle(Color.primary.opacity(0.8)))
++                        .frame(width: 56, height: 56)
++                        .background {
++                            if isCurrent {
++                                Capsule(style: .continuous)
++                                    .fill(Color.primary.opacity(dark ? 0.16 : 0.085))
++                            }
++                        }
++                        .contentShape(Rectangle())
++                }
++                .buttonStyle(.plain)
++                .accessibilityLabel(Text(item.title))
++                .accessibilityAddTraits(isCurrent ? .isSelected : [])
++            }
++        }
++        .padding(4)
++        .nativeGlassCapsule()
++    }
++}
++
+ private enum NowPlayingTransitionID {
+     static let surface = "now-playing-surface"
+ }
+@@ -1582,160 +1990,6 @@ struct IOSLibraryView: View {
+         }
+     }
+ 
+-    private struct QuickAccountItem: Identifiable {
+-        let id: String
+-        let nickname: String
+-        let platformLabel: String
+-        let avatarURL: URL?
+-        let isActive: Bool
+-        /// 这份保存的登录已经被平台判成过期，需要在名字后面提示重新登录。
+-        var isExpired: Bool = false
+-        let onSelect: () -> Void
+-    }
+-
+-    private var quickAccountItems: [QuickAccountItem] {
+-        var items: [QuickAccountItem] = []
+-        for saved in account.savedAccounts {
+-            let isActive = account.hasAuthCookie && account.authenticatedAccountID == saved.id
+-            items.append(QuickAccountItem(
+-                id: "ne:\(saved.id)",
+-                nickname: saved.nickname.isEmpty ? "网易云账号" : saved.nickname,
+-                platformLabel: "网易云",
+-                avatarURL: saved.avatarUrl?.resizedImageURL(80),
+-                isActive: isActive,
+-                isExpired: AccountSessionHealth.isExpired(platform: .netease, id: String(saved.id)),
+-                onSelect: {
+-                    showQuickAccountPopover = false
+-                    guard !isActive else { return }
+-                    Task {
+-                        do {
+-                            try await account.switchSavedAccount(saved.id)
+-                        } catch {
+-                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
+-                        }
+-                    }
+-                }
+-            ))
+-        }
+-        for saved in qqAuth.savedAccounts {
+-            let isActive = !account.hasAuthCookie && qqAuth.isLoggedIn && qqAuth.uin == saved.id
+-            items.append(QuickAccountItem(
+-                id: "qq:\(saved.id)",
+-                nickname: saved.nickname.isEmpty ? "QQ音乐用户" : saved.nickname,
+-                platformLabel: "QQ 音乐",
+-                avatarURL: URL(string: saved.avatarURL),
+-                isActive: isActive,
+-                isExpired: AccountSessionHealth.isExpired(platform: .qq, id: saved.id),
+-                onSelect: {
+-                    showQuickAccountPopover = false
+-                    guard !isActive else { return }
+-                    Task {
+-                        do {
+-                            try await qqAuth.switchAccount(saved.id)
+-                            await qqAuth.refreshLibrary()
+-                            ToastCenter.shared.show("已切换至 QQ 音乐")
+-                        } catch {
+-                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
+-                        }
+-                    }
+-                }
+-            ))
+-        }
+-        for saved in extraAuth.savedAccounts {
+-            let isActive = !account.hasAuthCookie && !qqAuth.isLoggedIn && extraAuth.isLoggedIn && extraAuth.activeAccountID == saved.id
+-            items.append(QuickAccountItem(
+-                id: "ex:\(saved.id)",
+-                nickname: saved.nickname.isEmpty ? "\(saved.platform.displayName)用户" : saved.nickname,
+-                platformLabel: saved.platform.displayName,
+-                avatarURL: URL(string: saved.avatarURL),
+-                isActive: isActive,
+-                isExpired: AccountSessionHealth.isExpired(platform: saved.platform, id: saved.userID),
+-                onSelect: {
+-                    showQuickAccountPopover = false
+-                    guard !isActive else { return }
+-                    Task {
+-                        do {
+-                            try await extraAuth.switchAccount(saved.id)
+-                            ToastCenter.shared.show("已切换至 \(saved.platform.displayName)")
+-                        } catch {
+-                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
+-                        }
+-                    }
+-                }
+-            ))
+-        }
+-        return items.sorted { lhs, rhs in
+-            if lhs.isActive != rhs.isActive { return lhs.isActive }
+-            return false
+-        }
+-    }
+-
+-    @ViewBuilder
+-    private var quickAccountPopoverContent: some View {
+-        let content = VStack(spacing: 2) {
+-            if quickAccountItems.isEmpty {
+-                Text("暂无已登录账号")
+-                    .font(.system(size: 13))
+-                    .foregroundStyle(.secondary)
+-                    .frame(maxWidth: .infinity)
+-                    .padding(.vertical, 12)
+-            } else {
+-                ForEach(quickAccountItems) { item in
+-                    Button(action: item.onSelect) {
+-                        HStack(spacing: 10) {
+-                            if let avatarURL = item.avatarURL {
+-                                CachedAsyncImage(url: avatarURL, animated: false)
+-                                    .frame(width: 30, height: 30)
+-                                    .clipShape(Circle())
+-                            } else {
+-                                Image(systemName: "person.crop.circle.fill")
+-                                    .resizable()
+-                                    .scaledToFit()
+-                                    .frame(width: 30, height: 30)
+-                                    .foregroundStyle(.secondary)
+-                            }
+-                            VStack(alignment: .leading, spacing: 2) {
+-                                Text(item.nickname)
+-                                    .font(.system(size: 14, weight: .semibold))
+-                                    .foregroundStyle(.primary)
+-                                    .lineLimit(1)
+-                                if item.isExpired {
+-                                    Text("（登录过期，请重新登录）")
+-                                        .font(.system(size: 11))
+-                                        .foregroundStyle(.orange)
+-                                        .lineLimit(1)
+-                                }
+-                                Text(item.platformLabel)
+-                                    .font(.system(size: 11))
+-                                    .foregroundStyle(.secondary)
+-                                    .lineLimit(1)
+-                            }
+-                            Spacer(minLength: 4)
+-                            if item.isActive {
+-                                Image(systemName: "checkmark")
+-                                    .font(.system(size: 13, weight: .semibold))
+-                                    .foregroundStyle(Theme.accent)
+-                            }
+-                        }
+-                        .padding(.horizontal, 10)
+-                        .padding(.vertical, 9)
+-                        .frame(maxWidth: .infinity, alignment: .leading)
+-                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+-                    }
+-                    .buttonStyle(.plain)
+-                }
+-            }
+-        }
+-        .padding(6)
+-        .frame(width: 244)
+-
+-        if #available(iOS 16.4, *) {
+-            content.presentationCompactAdaptation(.popover)
+-        } else {
+-            content
+-        }
+-    }
+-
+     @Environment(\.presentSettingsSheet) private var presentSettingsSheet
+     @Environment(\.openSearch) private var openSearch
+     @EnvironmentObject private var settings: SettingsManager
+@@ -1807,7 +2061,7 @@ struct IOSLibraryView: View {
+                     }
+                     .accessibilityLabel("快速切换账号")
+                     .popover(isPresented: $showQuickAccountPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+-                        quickAccountPopoverContent
++                        QuickAccountPopoverContent(isPresented: $showQuickAccountPopover)
+                     }
+                     // 私信入口只留给网易云：QQ 音乐那套顶栏不放私信。
+                     if account.activePlatform == .netease {
+diff --git a/Sources/Kumone/Features/Pages/QQPlaylistDetailView.swift b/Sources/Kumone/Features/Pages/QQPlaylistDetailView.swift
+index 34f348d..6e8a65e 100644
+--- a/Sources/Kumone/Features/Pages/QQPlaylistDetailView.swift
++++ b/Sources/Kumone/Features/Pages/QQPlaylistDetailView.swift
+@@ -320,8 +320,12 @@ struct QQPlaylistDetailView: View {
+                 // 横屏交给 GradientCollectionPage 的导航栏定位键，右下角这颗收起来。
+                 if !wide {
+                     GeometryReader { geo in
+-                        let clearance = miniPlayerFrame.map { max(0, geo.frame(in: .global).maxY - $0.minY) }
+-                            ?? floatingChromeClearance ?? Theme.Layout.playerChromeClearance
++                        // imusic 互换后播放栏在导航排下方，定位按钮要避开整组
++                        // chrome，取播放栏顶边与整组 clearance 的较大者。
++                        let clearance = max(
++                            miniPlayerFrame.map { max(0, geo.frame(in: .global).maxY - $0.minY) } ?? 0,
++                            floatingChromeClearance ?? Theme.Layout.playerChromeClearance
++                        )
+                         currentTrackLocator
+                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                             .padding(.trailing, 16)
+diff --git a/Sources/Kumone/Features/Pages/SettingsView.swift b/Sources/Kumone/Features/Pages/SettingsView.swift
+index b15bfac..ce6868a 100644
+--- a/Sources/Kumone/Features/Pages/SettingsView.swift
++++ b/Sources/Kumone/Features/Pages/SettingsView.swift
+@@ -70,6 +70,10 @@ struct SettingsView: View {
+     #if os(iOS)
+     private var coverPreference = CollectionCoverPreference()
+     #endif
++    @AppStorage("automixCrossfadeEnabled") private var automixCrossfadeEnabled = true
++    @AppStorage("automixCrossfadeDuration") private var automixCrossfadeDuration = 6.0
++    @AppStorage("automixCrossfadeSkipQuietIntro") private var automixCrossfadeSkipQuietIntro = true
++    @AppStorage("automixCrossfadeCurve") private var automixCrossfadeCurve = "equalPower"
+     @AppStorage("tabBarShowsLabels") private var showsTabBarLabels = false
+     @AppStorage("librarySearchButton") private var librarySearchButton = true
+     @AppStorage("bottomBarLyrics") private var bottomBarLyrics = true
+@@ -709,6 +713,40 @@ struct SettingsView: View {
+             }
+             #endif
+             #if os(iOS)
++            Section {
++                Toggle(isOn: $automixCrossfadeEnabled) {
++                    VStack(alignment: .leading, spacing: 4) {
++                        Text("交叉淡化")
++                        Text("在歌曲之间平滑过渡，不再生硬切歌。")
++                            .font(.caption)
++                            .foregroundStyle(.secondary)
++                    }
++                }
++                if automixCrossfadeEnabled {
++                    Picker("过渡长度", selection: $automixCrossfadeDuration) {
++                        Text("3 秒").tag(3.0)
++                        Text("6 秒").tag(6.0)
++                        Text("10 秒").tag(10.0)
++                    }
++                    Toggle(isOn: $automixCrossfadeSkipQuietIntro) {
++                        VStack(alignment: .leading, spacing: 4) {
++                            Text("跳过安静的开头")
++                            Text("下一首从有声音的地方开始淡入。")
++                                .font(.caption)
++                                .foregroundStyle(.secondary)
++                        }
++                    }
++                    Picker("淡化曲线", selection: $automixCrossfadeCurve) {
++                        Text("等功率").tag("equalPower")
++                        Text("线性").tag("linear")
++                    }
++                }
++            } header: {
++                Text("AutoMix")
++            } footer: {
++                Text("单曲循环和睡眠定时不淡化，短歌自动跳过。")
++            }
++            .tint(Theme.accent)
+             // 与安卓一致：「冷启动板块」单独成组，紧跟在「播放与音效」之后。
+             Section("启动") {
+                 Picker("冷启动板块", selection: $startTab) {
