@@ -22,7 +22,7 @@ permissions:
 
 env:
   ANTUNES_REF: "3.6"
-  IPA_VERSION: "1.2.5"
+  IPA_VERSION: "1.2.6"
 
 jobs:
   build:
