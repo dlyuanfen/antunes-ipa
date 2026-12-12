@@ -1503,7 +1503,7 @@ diff --git a/Sources/Kumone/Features/IOSMainWindow.swift b/Sources/Kumone/Featur
 index 234d3d2..4266507 100644
 --- a/Sources/Kumone/Features/IOSMainWindow.swift
 +++ b/Sources/Kumone/Features/IOSMainWindow.swift
-@@ -400,122 +400,363 @@ public struct IOSMainWindow: View {
+@@ -400,122 +400,374 @@ public struct IOSMainWindow: View {
          }
      }
  
@@ -1804,6 +1804,9 @@ index 234d3d2..4266507 100644
 +                    customTabChromeRows(metrics)
 +                    foldedNavOverlay(metrics)
                  }
++                // 歌词栏出现/消失时小房子上下移动、播放栏拉伸/收缩，
++                // 与歌词条进出一起平滑过渡，不要跳变。
++                .animation(AppAnimation.standard, value: metrics.lyricSlot)
 +            }
 +        }
 +        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -1833,17 +1836,19 @@ index 234d3d2..4266507 100644
 +                              playerWidth: metrics.playerWidth,
 +                              barHeight: metrics.barHeight)
 +            } else if metrics.foldedNav {
-+                // 导航折叠成小房子胶囊（见 FoldedNavSlot），与播放栏
-+                // 同排齐平在上；歌词条开启时歌词胶囊在最下面单独占一排
-+                // 贴安全区（IPA 1.3.4 与播放行互换，小房子 overlay 同步上移）。
++                // 导航折叠成小房子胶囊（见 FoldedNavSlot）。没歌词栏时
++                // 小房子与缩短的播放栏同排齐平；歌词栏出现时小房子下去
++                // 与最下面的歌词栏对齐（歌词栏缩短让位、相距约一毫米），
++                // 播放栏自动拉伸成全宽（最初版本的样子）。
 +                miniPlayerSlot(hasTrack: metrics.hasTrack,
 +                               horizontal: metrics.horizontal,
 +                               playerOnly: metrics.playerOnly,
 +                               barHeight: metrics.barHeight,
 +                               playerWidth: metrics.playerWidth,
-+                               foldedWidth: metrics.foldedPlayerWidth)
++                               foldedWidth: metrics.lyricSlot ? nil : metrics.foldedPlayerWidth)
 +                if metrics.lyricSlot {
-+                    lyricRowSlot(barHeight: metrics.barHeight)
++                    lyricRowSlot(barHeight: metrics.barHeight,
++                                 width: metrics.foldedPlayerWidth)
                  }
 -                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
 +            } else {
@@ -1884,7 +1889,10 @@ index 234d3d2..4266507 100644
 +                          dark: resolvedColorScheme == .dark,
 +                          namespace: barGlass,
 +                          sideInset: metrics.sideInset,
-+                          bottomPadding: metrics.bottomOffset + (metrics.lyricSlot ? metrics.barHeight + Theme.Layout.FloatingChrome.barSpacing : 0),
++                          bottomPadding: metrics.bottomOffset,
++                          capsuleHeight: metrics.lyricSlot
++                              ? metrics.barHeight
++                              : Theme.Layout.FloatingChrome.miniPlayerHeight,
 +                          onReselect: { tab in
 +                              popToRoot(tab) },
 +                          onOpenSearch: { openSearch() })
@@ -1905,6 +1913,7 @@ index 234d3d2..4266507 100644
 +                             morphNamespace: horizontal ? barGlass : nil)
 +                .nowPlayingTransitionSource(in: nowPlayingTransition)
 +                .frame(width: horizontal ? playerWidth : foldedWidth)
++                .frame(maxWidth: !horizontal && foldedWidth == nil ? .infinity : nil)
 +                // 把播放条中线报给详情页，横屏封面据此决定高度。
                  .background {
 -                    GeometryReader { geo in
@@ -1949,24 +1958,26 @@ index 234d3d2..4266507 100644
 -        .animation(AppAnimation.standard, value: player.hasCurrentTrack)
 +    }
 +
-+    // imusic 1.3.4：竖屏导航折叠后，歌词条在播放栏下面最底一排，整行宽。
++    // imusic 1.3.5：竖屏导航折叠后，歌词条在播放栏下面最底一排，
++    // 向左缩短给同排的小房子胶囊让位（相距约一毫米）。
 +    // 整块胶囊吃点击且点了没反应：LyricStripPill 内部 allowsHitTesting(false)，
 +    // 上游底栏靠外层 contentShape + onTapGesture 防穿透，折叠布局漏了这层时
 +    // 点击会穿到下面的歌单（点中第一首，播放跳回队列头）。
 +    @ViewBuilder
-+    private func lyricRowSlot(barHeight: CGFloat) -> some View {
++    private func lyricRowSlot(barHeight: CGFloat, width: CGFloat?) -> some View {
 +        LyricStripPill(morphing: false)
-+            .frame(maxWidth: .infinity)
++            .frame(maxWidth: width ?? .infinity)
 +            .frame(height: barHeight)
 +            .clipShape(Capsule(style: .continuous))
 +            .contentShape(Capsule(style: .continuous))
 +            .nativeGlassCapsule()
 +            .glassMorphID("lyric", in: barGlass)
 +            .onTapGesture {}
++            .transition(.move(edge: .bottom).combined(with: .opacity))
      }
  
      /// The bottom row, laid out the way Android's `.bar-row` does it. The two
-@@ -1015,6 +1256,352 @@ private struct BottomBarSlot<Content: View>: View {
+@@ -1015,6 +1267,353 @@ private struct BottomBarSlot<Content: View>: View {
      }
  }
  
@@ -2138,9 +2149,9 @@ index 234d3d2..4266507 100644
 +/// 配色全部原生原样。展开状态关在这一层，动画帧只重画它自己
 +/// （同 BottomBarSlot 的理由）。
 +private struct FoldedNavSlot: View {
-+    /// 小房子胶囊尺寸：宽 68、高与迷你播放栏一致，两者齐平。
++    /// 小房子胶囊宽 68；高与同排的栏一致（没歌词时迷你播放栏、
++    /// 有歌词时歌词栏），两者等高齐平。
 +    static let capsuleWidth: CGFloat = 68
-+    static let capsuleHeight: CGFloat = Theme.Layout.FloatingChrome.miniPlayerHeight
 +
 +    let items: [GlassTabBar.Item]
 +    @Binding var selection: IOSTab
@@ -2149,6 +2160,7 @@ index 234d3d2..4266507 100644
 +    let namespace: Namespace.ID
 +    let sideInset: CGFloat
 +    let bottomPadding: CGFloat
++    var capsuleHeight: CGFloat = Theme.Layout.FloatingChrome.miniPlayerHeight
 +    var onReselect: (IOSTab) -> Void = { _ in }
 +    var onOpenSearch: () -> Void = {}
 +
@@ -2206,7 +2218,7 @@ index 234d3d2..4266507 100644
 +                .font(.system(size: 23, weight: .semibold))
 +                .symbolVariant(.fill)
 +                .foregroundStyle(Theme.accent)
-+                .frame(width: Self.capsuleWidth, height: Self.capsuleHeight)
++                .frame(width: Self.capsuleWidth, height: capsuleHeight)
 +                .overlay {
 +                    Capsule(style: .continuous)
 +                        .strokeBorder(.white.opacity(dark ? 0.08 : 0.22), lineWidth: 0.5)
@@ -2319,7 +2331,7 @@ index 234d3d2..4266507 100644
  private enum NowPlayingTransitionID {
      static let surface = "now-playing-surface"
  }
-@@ -1582,160 +2169,6 @@ struct IOSLibraryView: View {
+@@ -1582,160 +2181,6 @@ struct IOSLibraryView: View {
          }
      }
  
@@ -2480,7 +2492,7 @@ index 234d3d2..4266507 100644
      @Environment(\.presentSettingsSheet) private var presentSettingsSheet
      @Environment(\.openSearch) private var openSearch
      @EnvironmentObject private var settings: SettingsManager
-@@ -1807,7 +2240,7 @@ struct IOSLibraryView: View {
+@@ -1807,7 +2252,7 @@ struct IOSLibraryView: View {
                      }
                      .accessibilityLabel("快速切换账号")
                      .popover(isPresented: $showQuickAccountPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
