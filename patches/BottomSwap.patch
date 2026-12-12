@@ -1503,7 +1503,7 @@ diff --git a/Sources/Kumone/Features/IOSMainWindow.swift b/Sources/Kumone/Featur
 index 234d3d2..4266507 100644
 --- a/Sources/Kumone/Features/IOSMainWindow.swift
 +++ b/Sources/Kumone/Features/IOSMainWindow.swift
-@@ -400,122 +400,362 @@ public struct IOSMainWindow: View {
+@@ -400,122 +400,363 @@ public struct IOSMainWindow: View {
          }
      }
  
@@ -1834,17 +1834,18 @@ index 234d3d2..4266507 100644
 +                              barHeight: metrics.barHeight)
 +            } else if metrics.foldedNav {
 +                // 导航折叠成小房子胶囊（见 FoldedNavSlot），与播放栏
-+                // 同排齐平；歌词条开启时歌词胶囊在上面单独占一排。
-+                if metrics.lyricSlot {
-+                    lyricRowSlot(barHeight: metrics.barHeight)
-                 }
--                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
++                // 同排齐平在上；歌词条开启时歌词胶囊在最下面单独占一排
++                // 贴安全区（IPA 1.3.4 与播放行互换，小房子 overlay 同步上移）。
 +                miniPlayerSlot(hasTrack: metrics.hasTrack,
 +                               horizontal: metrics.horizontal,
 +                               playerOnly: metrics.playerOnly,
 +                               barHeight: metrics.barHeight,
 +                               playerWidth: metrics.playerWidth,
 +                               foldedWidth: metrics.foldedPlayerWidth)
++                if metrics.lyricSlot {
++                    lyricRowSlot(barHeight: metrics.barHeight)
+                 }
+-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
 +            } else {
 +                bottomBarSlot(showsBottomBar: metrics.showsBottomBar,
 +                              horizontal: metrics.horizontal,
@@ -1883,7 +1884,7 @@ index 234d3d2..4266507 100644
 +                          dark: resolvedColorScheme == .dark,
 +                          namespace: barGlass,
 +                          sideInset: metrics.sideInset,
-+                          bottomPadding: metrics.bottomOffset,
++                          bottomPadding: metrics.bottomOffset + (metrics.lyricSlot ? metrics.barHeight + Theme.Layout.FloatingChrome.barSpacing : 0),
 +                          onReselect: { tab in
 +                              popToRoot(tab) },
 +                          onOpenSearch: { openSearch() })
@@ -1948,7 +1949,7 @@ index 234d3d2..4266507 100644
 -        .animation(AppAnimation.standard, value: player.hasCurrentTrack)
 +    }
 +
-+    // imusic 1.2.2：竖屏导航折叠后，歌词条在播放栏上面单独占一排，整行宽。
++    // imusic 1.3.4：竖屏导航折叠后，歌词条在播放栏下面最底一排，整行宽。
 +    // 整块胶囊吃点击且点了没反应：LyricStripPill 内部 allowsHitTesting(false)，
 +    // 上游底栏靠外层 contentShape + onTapGesture 防穿透，折叠布局漏了这层时
 +    // 点击会穿到下面的歌单（点中第一首，播放跳回队列头）。
@@ -1965,7 +1966,7 @@ index 234d3d2..4266507 100644
      }
  
      /// The bottom row, laid out the way Android's `.bar-row` does it. The two
-@@ -1015,6 +1255,352 @@ private struct BottomBarSlot<Content: View>: View {
+@@ -1015,6 +1256,352 @@ private struct BottomBarSlot<Content: View>: View {
      }
  }
  
@@ -2318,7 +2319,7 @@ index 234d3d2..4266507 100644
  private enum NowPlayingTransitionID {
      static let surface = "now-playing-surface"
  }
-@@ -1582,160 +2168,6 @@ struct IOSLibraryView: View {
+@@ -1582,160 +2169,6 @@ struct IOSLibraryView: View {
          }
      }
  
@@ -2479,7 +2480,7 @@ index 234d3d2..4266507 100644
      @Environment(\.presentSettingsSheet) private var presentSettingsSheet
      @Environment(\.openSearch) private var openSearch
      @EnvironmentObject private var settings: SettingsManager
-@@ -1807,7 +2239,7 @@ struct IOSLibraryView: View {
+@@ -1807,7 +2240,7 @@ struct IOSLibraryView: View {
                      }
                      .accessibilityLabel("快速切换账号")
                      .popover(isPresented: $showQuickAccountPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
