@@ -2,7 +2,17 @@
 
 把 Anyu1014/Antunes（聚合音乐客户端：网易云 / QQ / 酷狗 / 汽水 / 波点）
 做成独立 iOS App（未签名 IPA，自己签名安装）。桌面名 **imusic**，
-当前版本 **1.3.5**。
+当前版本 **1.4.0**。
+
+
+## 1.4.0 是什么
+
+抛弃旧补丁链，直接基于上游 Antunes **3.8** 改：自研双播放器
+交叉淡化与 AutoMix 设置组全部撤掉，混音换上游 3.8 自动混音，
+其余新功能跟上游原样。只保留 imusic 底栏（小房子折叠导航，
+歌词栏条件布局同 1.3.5）与汽水主页简单宫格/模块图标。
+bundle id `com.antunes.app` 不变，覆盖安装保留数据。
+未经手机验证。
 
 ## 1.3.5 是什么
 
@@ -96,12 +106,13 @@ seek 成功才切歌、租约转存尾巴名下）。插件版已手机验证，
    手动切歌、单曲循环、睡眠定时、短歌（≤45 秒）、离线时不淡化。
 4. **关于页**：作者 dlyuanfen、仓库指向插件仓库、软件名 imusic。
 
-## 补丁链（patches/，按序套到 Antunes 3.6）
+## 补丁链（patches/，按序套到 Antunes 3.8）
 
 | 补丁 | 作用 |
 |---|---|
 | `QishuiFix.patch` | 汽水防崩+简单宫格：验证 JS 与模式图标改从 `Bundle(for:)`/`Bundle.main`/`Kumone_KumoneCore.bundle` 多路查找，找不到也不崩；汽水主页改简单宫格 |
-| `BottomSwap.patch` | 底部互换+导航折叠+AutoMix 交叉淡化（与插件版同一补丁的 IPA 变体：`bottomOffset` -14 贴底、横屏恢复上游） |
+| `BeatNetFix.patch` | 上游 3.8 自动混音模型多路查找（同插件版） |
+| `BottomSwap.patch` | 底部互换+导航折叠（与插件版同一补丁的 IPA 变体：`bottomOffset` -14 贴底、歌词栏条件布局、横屏恢复上游；不含自研交叉淡化） |
 | `About.patch` | 关于页作者/仓库/名字/版本 |
 | `Sources/Kumone/AlbumDetailViewInitFix.swift` | 不是补丁：拷进上游树，补两个专辑详情构造器 |
 
@@ -112,12 +123,12 @@ seek 成功才切歌、租约转存尾巴名下）。插件版已手机验证，
 汽水资源：上游 `ios/project.yml` 把 `Sources/Kumone/Resources`
 拷进 App，SwiftPM 还会嵌 `Kumone_KumoneCore.bundle`；
 `QishuiFix.patch` 的多路查找覆盖这两种落点。打包步骤里有断言：
-编出的 `.app` 里必须能找到验证 JS 和模式图标，找不到构建失败。
+编出的 `.app` 里必须能找到验证 JS、模式图标和 BeatNet 模型，找不到构建失败。
 
 ## 构建
 
 GitHub Actions（`.github/workflows/build-ipa.yml`）：checkout 本仓库 +
-Antunes（tag `3.6`），换 imusic 图标，拷构造器修复文件，按上表套补丁，
+Antunes（tag `3.8`），换 imusic 图标，拷构造器修复文件，按上表套补丁，
 `Scripts/configure-ios.sh` 后 xcodebuild 未签名 Release，
 产物 `Antunes.ipa`（bundle id `com.antunes.app`，桌面名 imusic）。
 下载后用 AltStore / SideStore / Feather / ESign 重签安装。
