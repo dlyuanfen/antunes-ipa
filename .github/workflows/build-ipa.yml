@@ -1,6 +1,6 @@
 name: Build Antunes IPA (iOS)
 
-# imusic 1.4.3 IPA：上游 Antunes 3.8 + 插件版 1.4.0 同一套改动
+# imusic 1.5.0 IPA：上游 Antunes 3.9 + 插件版 1.4.0 同一套改动
 # （QishuiFix / BeatNetFix / BottomSwap-IPA变体 / About 四个补丁）。
 # 1.4.0 抛弃旧补丁链与自研交叉淡化，直接用上游 3.8 自动混音，
 # 只保留 imusic 底栏与汽水简单宫格。
@@ -30,8 +30,8 @@ permissions:
   contents: read
 
 env:
-  ANTUNES_REF: "3.8"
-  IPA_VERSION: "1.4.3"
+  ANTUNES_REF: "3.9"
+  IPA_VERSION: "1.5.0"
 
 jobs:
   build:
@@ -85,7 +85,7 @@ jobs:
       - name: Xcode version
         run: xcodebuild -version
 
-      - name: Copy initializer fix + apply 1.4.3 patches
+      - name: Copy initializer fix + apply 1.5.0 patches
         run: |
           cp antunes-ipa/Sources/Kumone/AlbumDetailViewInitFix.swift \
              Antunes/Sources/Kumone/AlbumDetailViewInitFix.swift
