@@ -2,8 +2,17 @@
 
 把 Anyu1014/Antunes（聚合音乐客户端：网易云 / QQ / 酷狗 / 汽水 / 波点）
 做成独立 iOS App（未签名 IPA，自己签名安装）。桌面名 **imusic**，
-当前版本 **1.4.3**。
+当前版本 **1.5.0**。
 
+
+## 1.5.0 是什么
+
+跟随上游 Antunes **3.9**：动态封面（设置开启，播放页大封面
+动态播放，默认关）、Wi-Fi 与移动数据分开设音质、全局字体大小
+85%–135%、评论跨平台查看、分平台热搜、听歌排行合并本地记录、
+登录方式补齐、歌单页查找与横屏改进、歌词视图记忆，全部跟
+上游原样。imusic 底栏（小房子与播放栏同排等高、歌词在下整行
+宽、震动反馈、小号灰色按钮）、汽水简单宫格、bundle id 与数据不变。未经手机验证。
 
 ## 1.4.3 是什么
 
@@ -121,7 +130,7 @@ seek 成功才切歌、租约转存尾巴名下）。插件版已手机验证，
    手动切歌、单曲循环、睡眠定时、短歌（≤45 秒）、离线时不淡化。
 4. **关于页**：作者 dlyuanfen、仓库指向插件仓库、软件名 imusic。
 
-## 补丁链（patches/，按序套到 Antunes 3.8）
+## 补丁链（patches/，按序套到 Antunes 3.9）
 
 | 补丁 | 作用 |
 |---|---|
@@ -143,7 +152,7 @@ seek 成功才切歌、租约转存尾巴名下）。插件版已手机验证，
 ## 构建
 
 GitHub Actions（`.github/workflows/build-ipa.yml`）：checkout 本仓库 +
-Antunes（tag `3.8`），换 imusic 图标，拷构造器修复文件，按上表套补丁，
+Antunes（tag `3.9`），换 imusic 图标，拷构造器修复文件，按上表套补丁，
 `Scripts/configure-ios.sh` 后 xcodebuild 未签名 Release，
 产物 `Antunes.ipa`（bundle id `com.antunes.app`，桌面名 imusic）。
 下载后用 AltStore / SideStore / Feather / ESign 重签安装。
