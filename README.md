@@ -2,8 +2,22 @@
 
 把 Anyu1014/Antunes（聚合音乐客户端：网易云 / QQ / 酷狗 / 汽水 / 波点）
 做成独立 iOS App（未签名 IPA，自己签名安装）。桌面名 **imusic**，
-当前版本 **1.5.0**。
+当前版本 **1.6.0**。
 
+
+## 1.6.0 是什么
+
+跟随上游 Antunes **4.0**：五平台聚合搜索（默认聚合、合并去重）、
+本地聚合歌单（跨平台混合、自定义封面简介、排序，iOS 可 iCloud
+同步）、跨平台收藏与加歌单（多匹配手动选）、Apple Music 风格
+播放器（设置开启，默认关）、设置搜索、允许与其他应用同时播放、
+歌手页渐变柔光、播放器手势与封面画质优化、汽水登录验证修复等，
+全部跟上游原样。上游新增的应用内更新已改指本仓库（下载
+`imusic.ipa` 手动侧载或 TrollStore 安装，不会更新成上游原版），
+仓库根 `update.json` 作 raw 直链兜底；下载文件名改为
+`imusic.ipa`。imusic 底栏（小房子与播放栏同排等高、歌词在下
+整行宽、震动反馈、小号灰色按钮）、汽水简单宫格、bundle id 与
+数据不变。未经手机验证。
 
 ## 1.5.0 是什么
 
@@ -130,14 +144,14 @@ seek 成功才切歌、租约转存尾巴名下）。插件版已手机验证，
    手动切歌、单曲循环、睡眠定时、短歌（≤45 秒）、离线时不淡化。
 4. **关于页**：作者 dlyuanfen、仓库指向插件仓库、软件名 imusic。
 
-## 补丁链（patches/，按序套到 Antunes 3.9）
+## 补丁链（patches/，按序套到 Antunes 4.0）
 
 | 补丁 | 作用 |
 |---|---|
 | `QishuiFix.patch` | 汽水防崩+简单宫格：验证 JS 与模式图标改从 `Bundle(for:)`/`Bundle.main`/`Kumone_KumoneCore.bundle` 多路查找，找不到也不崩；汽水主页改简单宫格 |
 | `BeatNetFix.patch` | 上游 3.8 自动混音模型多路查找（同插件版） |
 | `BottomSwap.patch` | 底部互换+导航折叠（与插件版同一补丁的 IPA 变体：`bottomOffset` -14 贴底、歌词栏条件布局、横屏恢复上游；不含自研交叉淡化） |
-| `About.patch` | 关于页作者/仓库/名字/版本 |
+| `About.patch` | 关于页作者/仓库/名字/版本；上游 4.0 应用内更新改指本仓库、资产 `imusic.ipa`，raw `update.json` 兜底解码 |
 | `Sources/Kumone/AlbumDetailViewInitFix.swift` | 不是补丁：拷进上游树，补两个专辑详情构造器 |
 
 插件版的 `KumonePaths.patch`（宿主注入数据目录）和桥接文件
@@ -152,9 +166,9 @@ seek 成功才切歌、租约转存尾巴名下）。插件版已手机验证，
 ## 构建
 
 GitHub Actions（`.github/workflows/build-ipa.yml`）：checkout 本仓库 +
-Antunes（tag `3.9`），换 imusic 图标，拷构造器修复文件，按上表套补丁，
+Antunes（tag `4.0`），换 imusic 图标，拷构造器修复文件，按上表套补丁，
 `Scripts/configure-ios.sh` 后 xcodebuild 未签名 Release，
-产物 `Antunes.ipa`（bundle id `com.antunes.app`，桌面名 imusic）。
+产物 `imusic.ipa`（bundle id `com.antunes.app`，桌面名 imusic）。
 下载后用 AltStore / SideStore / Feather / ESign 重签安装。
 
 ## 许可
