@@ -12,7 +12,7 @@ index 1460a28..99d5390 100644
          item("可用", color: .primary.opacity(0.12))
      }
 diff --git a/Sources/Kumone/Features/Detail/LocalPlaylistDetailView.swift b/Sources/Kumone/Features/Detail/LocalPlaylistDetailView.swift
-index 89187b5..1b14682 100644
+index b734031..38e6ba4 100644
 --- a/Sources/Kumone/Features/Detail/LocalPlaylistDetailView.swift
 +++ b/Sources/Kumone/Features/Detail/LocalPlaylistDetailView.swift
 @@ -223,6 +223,11 @@ struct LocalPlaylistDetailView: View {
@@ -158,7 +158,7 @@ index 30173c6..ea6b454 100644
                 body: "下载与缓存的内容仅供你在本机离线收听，不得传播、分享或用于商业用途。会员到期或版权变更后，请删除相应内容。缓存清理可在「存储空间」里完成。"),
          Clause(id: 7, title: "用途与许可",
 diff --git a/Sources/Kumone/Features/Pages/MobileUpdate.swift b/Sources/Kumone/Features/Pages/MobileUpdate.swift
-index 624adb4..1de400c 100644
+index f510748..131f8ed 100644
 --- a/Sources/Kumone/Features/Pages/MobileUpdate.swift
 +++ b/Sources/Kumone/Features/Pages/MobileUpdate.swift
 @@ -14,8 +14,11 @@ private struct MobileRelease: Decodable {
@@ -215,7 +215,7 @@ index 624adb4..1de400c 100644
                  guard release.tag_name.range(of: #"^v?[0-9]{1,9}(\.[0-9]{1,9}){1,3}$"#,
                                               options: .regularExpression) != nil else { continue }
                  return release
-@@ -75,6 +91,17 @@ private struct MobileRelease: Decodable {
+@@ -79,6 +95,17 @@ private struct MobileRelease: Decodable {
      }
  }
  
@@ -231,8 +231,8 @@ index 624adb4..1de400c 100644
 +private final class MobileUpdateBundleMarker {}
 +
  private final class IPAProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+     private let filename: String
      private let size: Int64
-     private let report: @Sendable (Double) -> Void
 diff --git a/Sources/Kumone/Features/Pages/SettingsView.swift b/Sources/Kumone/Features/Pages/SettingsView.swift
 index 8744e98..3bfa5d1 100644
 --- a/Sources/Kumone/Features/Pages/SettingsView.swift
