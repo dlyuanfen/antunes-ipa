@@ -1,10 +1,10 @@
 {
   "id": "antunes",
   "name": "imusic",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "apiVersion": 1,
-  "downloadURL": "https://github.com/dlyuanfen/antunes-ipa/releases/download/v1.8.0/imusic.ipa",
-  "sha256": "f8f6e6e16c550e3fd9d5bb89d0b81e03621c60ad11006897950bfade178ca814",
-  "size": 9377309,
-  "changelog": "跟随上游 Antunes 4.2：锁屏全屏封面、跨平台收藏优化、模式切换与新歌加载优化、底栏体验优化。"
+  "downloadURL": "https://github.com/dlyuanfen/antunes-ipa/releases/download/v1.9.0/imusic.ipa",
+  "sha256": "9036865a486f86ed751e7d66c626a0b24f43910d5df498c82c06c19f3d98c881",
+  "size": 9432262,
+  "changelog": "跟随上游 Antunes 4.3：离线曲库、热搜点歌。竖式底栏与 imusic 底栏冲突，不生效。"
 }
