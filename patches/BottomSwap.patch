@@ -1,5 +1,5 @@
 diff --git a/Sources/Kumone/Features/Detail/AlbumDetailView.swift b/Sources/Kumone/Features/Detail/AlbumDetailView.swift
-index 5930b12..081c543 100644
+index 3f72113..a2795a1 100644
 --- a/Sources/Kumone/Features/Detail/AlbumDetailView.swift
 +++ b/Sources/Kumone/Features/Detail/AlbumDetailView.swift
 @@ -75,7 +75,7 @@ struct AlbumDetailView: View {
@@ -12,10 +12,10 @@ index 5930b12..081c543 100644
          portraitContents
              .navigationTitle(album?.name ?? String(localized: "专辑"))
 diff --git a/Sources/Kumone/Features/Detail/GradientCollectionPage.swift b/Sources/Kumone/Features/Detail/GradientCollectionPage.swift
-index 661929f..f8500b9 100644
+index 630d80a..735dc85 100644
 --- a/Sources/Kumone/Features/Detail/GradientCollectionPage.swift
 +++ b/Sources/Kumone/Features/Detail/GradientCollectionPage.swift
-@@ -298,7 +298,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
+@@ -299,7 +299,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                  .ignoresSafeArea(.container, edges: .top)
              }
          }
@@ -25,10 +25,10 @@ index 661929f..f8500b9 100644
          .preference(key: CoverFlowSurfacePreference.self, value: showsCoverFlow)
          .toolbarBackground(.hidden, for: .navigationBar)
 diff --git a/Sources/Kumone/Features/Detail/PlaylistDetailView.swift b/Sources/Kumone/Features/Detail/PlaylistDetailView.swift
-index c22e2b8..89bb31e 100644
+index b4edc93..344bb70 100644
 --- a/Sources/Kumone/Features/Detail/PlaylistDetailView.swift
 +++ b/Sources/Kumone/Features/Detail/PlaylistDetailView.swift
-@@ -322,7 +322,7 @@ struct PlaylistDetailView: View {
+@@ -334,7 +334,7 @@ struct PlaylistDetailView: View {
          .navigationBarTitleDisplayMode(.inline)
          .toolbarBackground(showsGradient ? .hidden : .automatic, for: .navigationBar)
          .progressiveTopBarInLandscape()
@@ -37,7 +37,7 @@ index c22e2b8..89bb31e 100644
          .scrollDismissesKeyboard(.interactively)
          .sheet(isPresented: $showPlaylistActionSettings) {
              PlaylistActionSettingsSheet(
-@@ -510,8 +510,12 @@ struct PlaylistDetailView: View {
+@@ -522,8 +522,12 @@ struct PlaylistDetailView: View {
              // 免得同一页出现两个入口。
              if landscapeLeftWidth == nil {
                  GeometryReader { geo in
@@ -53,7 +53,7 @@ index c22e2b8..89bb31e 100644
                          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                          .padding(.trailing, 16)
 diff --git a/Sources/Kumone/Features/IOSMainWindow.swift b/Sources/Kumone/Features/IOSMainWindow.swift
-index 79a6322..7ab0d4c 100644
+index 5f9cb9e..8fbd888 100644
 --- a/Sources/Kumone/Features/IOSMainWindow.swift
 +++ b/Sources/Kumone/Features/IOSMainWindow.swift
 @@ -1,5 +1,8 @@
@@ -65,7 +65,7 @@ index 79a6322..7ab0d4c 100644
  
  #if os(iOS)
  public struct IOSMainWindow: View {
-@@ -282,7 +285,7 @@ public struct IOSMainWindow: View {
+@@ -286,7 +289,7 @@ public struct IOSMainWindow: View {
      }
  
      private var usesIPadSidebar: Bool {
@@ -74,16 +74,16 @@ index 79a6322..7ab0d4c 100644
      }
  
      @ViewBuilder
-@@ -344,7 +347,7 @@ public struct IOSMainWindow: View {
+@@ -348,7 +351,7 @@ public struct IOSMainWindow: View {
          // Kumone 原版的原生底栏 + 底部 accessory 播放控制器；旧的自定义
          // 底栏、头像折叠、歌词胶囊和自绘迷你播放条都不再构建。
          Group {
 -            if !verticalTabBar, safariTabBar, #available(iOS 26.0, *) {
 +            if safariTabBar, #available(iOS 26.0, *) {
-                 iOS26TabInterface
-             } else if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone {
-                 // 与 Safari 一样由原生 TabView 承载 zoom 转场。只保留一个宿主页，
-@@ -437,129 +440,379 @@ public struct IOSMainWindow: View {
+                 if customGlass {
+                     customSafariInterface
+                 } else {
+@@ -536,124 +539,380 @@ public struct IOSMainWindow: View {
          }
      }
  
@@ -91,6 +91,7 @@ index 79a6322..7ab0d4c 100644
 -    private func customTabContent(size: CGSize) -> some View {
 -        Group {
 -            let isLandscape = size.width > size.height && size.width >= 500
+-                && (UIDevice.current.userInterfaceIdiom != .phone || windowVerticalSizeClass == .compact)
 -            let hasTrack = (player.miniPlayerTrack != nil)
 -            let showsBottomBar = showsBottomNavigation || (lyricsOpen && hasTrack)
 -            let playerOnly = hasTrack && !showsBottomBar
@@ -201,6 +202,7 @@ index 79a6322..7ab0d4c 100644
 +    /// 尺寸从偏好值里补进来；为 0 时按竖屏排版（此时不选横屏布局，避免闪一下再摆正）。
 +    private func customTabContent(size: CGSize) -> some View {
 +        let isLandscape: Bool = size.width > size.height && size.width >= 500
++            && (UIDevice.current.userInterfaceIdiom != .phone || windowVerticalSizeClass == .compact)
 +        let hasTrack: Bool = player.miniPlayerTrack != nil
 +        let showsBottomBar: Bool = showsBottomNavigation || (lyricsOpen && hasTrack)
 +        let playerOnly: Bool = hasTrack && !showsBottomBar
@@ -357,13 +359,6 @@ index 79a6322..7ab0d4c 100644
 -                        }
 -                        .frame(width: equalWidth ? playerWidth : nil, height: barHeight)
 -                    }
--                }
--                // 横屏时播放控制器就在底栏左边一格，让它和歌词/板块胶囊进同一个
--                // 玻璃容器 —— 按住放大时它们会像原生底栏那样连出一道颈。
--                .modifier(PlayerGlassMerger(enabled: horizontal))
--                .padding(.horizontal, sideInset)
--                // 横屏从屏幕底量 20pt，和竖屏的 34pt 安全区减去 14pt 一致。
--                .padding(.bottom, isLandscape ? landscapeBottomInset : bottomOffset)
 +    private func customTabPages(width: CGFloat) -> some View {
 +        ZStack {
 +            // 最底层永远是当前板块的底色：即使某一帧所有页面都被 opacity 置 0
@@ -393,6 +388,12 @@ index 79a6322..7ab0d4c 100644
 +                    customTabChromeRows(metrics)
 +                    foldedNavOverlay(metrics)
                  }
+-                // 横屏时播放控制器就在底栏左边一格，让它和歌词/板块胶囊进同一个
+-                // 玻璃容器 —— 按住放大时它们会像原生底栏那样连出一道颈。
+-                .modifier(PlayerGlassMerger(enabled: horizontal))
+-                .padding(.horizontal, sideInset)
+-                // 横屏从屏幕底量 20pt，和竖屏的 34pt 安全区减去 14pt 一致。
+-                .padding(.bottom, isLandscape ? landscapeBottomInset : bottomOffset)
 +                // 歌词栏出现/消失时小房子上下移动、播放栏拉伸/收缩，
 +                // 与歌词条进出一起平滑过渡，不要跳变。
 +                .animation(AppAnimation.standard, value: metrics.lyricSlot)
@@ -437,7 +438,6 @@ index 79a6322..7ab0d4c 100644
 +                if metrics.lyricSlot {
 +                    lyricRowSlot(barHeight: metrics.barHeight)
                  }
--                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
 +            } else {
 +                bottomBarSlot(showsBottomBar: metrics.showsBottomBar,
 +                              horizontal: metrics.horizontal,
@@ -508,27 +508,16 @@ index 79a6322..7ab0d4c 100644
 +                .frame(width: horizontal ? playerWidth : foldedWidth)
 +                .frame(maxWidth: !horizontal && foldedWidth == nil ? .infinity : nil)
 +                // 把播放条中线报给详情页，横屏封面据此决定高度。
-                 .background {
--                    GeometryReader { geo in
--                        Color.clear.preference(key: InterfaceSizeKey.self, value: geo.size)
++                .background {
 +                    GeometryReader { proxy in
 +                        Color.clear.preference(
 +                            key: MiniPlayerFramePreference.self,
 +                            value: proxy.frame(in: .global)
 +                        )
-                     }
--                    .allowsHitTesting(false)
-                 }
--                // 键盘可覆盖两条底栏，但不改变它们的位置或横竖布局。
--                .ignoresSafeArea(.keyboard, edges: .bottom)
--                .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
--            }
--            // 整屏底色：横屏左右两条安全区（刘海/圆角那两块）露的是窗口色，
--            // 铺一层当前 tab 的底色并 ignore 安全区，才能和页面里一致。
--            .background(pageBackground(activeTab).ignoresSafeArea())
++                    }
++                }
 +                .transition(.move(edge: .bottom).combined(with: .opacity))
-         }
--        .animation(player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
++        }
 +    }
 +
 +    @ViewBuilder
@@ -546,10 +535,18 @@ index 79a6322..7ab0d4c 100644
 +                              // 横屏：两片玻璃要和迷你播放条待在同一个
 +                              // 容器里才会互相吸；容器由外层统一提供。
 +                              wrapsGlassContainer: !horizontal)
-+                }
-+            }
+                 }
+-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+-                // 键盘可覆盖两条底栏，但不改变它们的位置或横竖布局。
+-                .ignoresSafeArea(.keyboard, edges: .bottom)
+-                .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
+             }
+-            // 整屏底色：横屏左右两条安全区（刘海/圆角那两块）露的是窗口色，
+-            // 铺一层当前 tab 的底色并 ignore 安全区，才能和页面里一致。
+-            .background(pageBackground(activeTab).ignoresSafeArea())
 +            .frame(width: equalWidth ? playerWidth : nil, height: barHeight)
-+        }
+         }
+-        .animation(player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
 +    }
 +
 +    // imusic 1.4.1：竖屏导航折叠后，歌词条在播放栏下面最底一排，整行宽。
@@ -570,7 +567,7 @@ index 79a6322..7ab0d4c 100644
      }
  
      /// The bottom row, laid out the way Android's `.bar-row` does it. The two
-@@ -1120,6 +1373,363 @@ private struct BottomBarSlot<Content: View>: View {
+@@ -1228,6 +1487,363 @@ private struct BottomBarSlot<Content: View>: View {
      }
  }
  
@@ -934,7 +931,7 @@ index 79a6322..7ab0d4c 100644
  private enum NowPlayingTransitionID {
      static let surface = "now-playing-surface"
  }
-@@ -1603,13 +2213,10 @@ struct IOSMiniPlayerBar: View {
+@@ -1744,13 +2360,10 @@ struct IOSMiniPlayerBar: View {
          }
      }
  
@@ -951,7 +948,7 @@ index 79a6322..7ab0d4c 100644
              summarySlot
                  .accessibilityIdentifier("mini-player-now-playing")
  
-@@ -1618,9 +2225,9 @@ struct IOSMiniPlayerBar: View {
+@@ -1759,9 +2372,9 @@ struct IOSMiniPlayerBar: View {
                  // 漫游里"上一首"没有意义：这一格换成删除，把当前这首从漫游里剔掉。
                  Button(action: player.isFMMode ? player.fmTrash : player.previous) {
                      Image(systemName: player.isFMMode ? "trash" : "backward.fill")
@@ -964,7 +961,7 @@ index 79a6322..7ab0d4c 100644
                          .contentShape(Rectangle())
                  }
                  .buttonStyle(.pressable)
-@@ -1629,9 +2236,9 @@ struct IOSMiniPlayerBar: View {
+@@ -1770,9 +2383,9 @@ struct IOSMiniPlayerBar: View {
  
              Button(action: player.togglePlayPause) {
                  Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -977,7 +974,7 @@ index 79a6322..7ab0d4c 100644
                      .contentShape(Rectangle())
              }
              .buttonStyle(.pressable)
-@@ -1640,9 +2247,9 @@ struct IOSMiniPlayerBar: View {
+@@ -1781,9 +2394,9 @@ struct IOSMiniPlayerBar: View {
              if !presentation.isInline {
                  Button(action: player.next) {
                      Image(systemName: "forward.fill")
@@ -990,7 +987,7 @@ index 79a6322..7ab0d4c 100644
                          .contentShape(Rectangle())
                  }
                  .buttonStyle(.pressable)
-@@ -1652,9 +2259,9 @@ struct IOSMiniPlayerBar: View {
+@@ -1793,9 +2406,9 @@ struct IOSMiniPlayerBar: View {
                      showPlaybackQueue = true
                  } label: {
                      Image(systemName: "list.bullet")
@@ -1003,7 +1000,7 @@ index 79a6322..7ab0d4c 100644
                          .contentShape(Rectangle())
                  }
                  .buttonStyle(.pressable)
-@@ -1662,8 +2269,8 @@ struct IOSMiniPlayerBar: View {
+@@ -1803,8 +2416,8 @@ struct IOSMiniPlayerBar: View {
                  .accessibilityIdentifier("mini-player-queue")
              }
          }
@@ -1014,20 +1011,11 @@ index 79a6322..7ab0d4c 100644
          .padding(.vertical, 4)
          .frame(maxWidth: .infinity)
      }
-@@ -2378,7 +2985,7 @@ struct IOSLibraryView: View {
-                     }
-                     .accessibilityLabel("快速切换账号")
-                     .popover(isPresented: $showQuickAccountPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
--                        QuickAccountList(showQuickAccountPopover: $showQuickAccountPopover)
-+                        QuickAccountPopoverContent(isPresented: $showQuickAccountPopover)
-                     }
-                     }
-                     // 私信入口只留给网易云：QQ 音乐那套顶栏不放私信。
 diff --git a/Sources/Kumone/Features/Pages/QQPlaylistDetailView.swift b/Sources/Kumone/Features/Pages/QQPlaylistDetailView.swift
-index 022286b..407d83b 100644
+index ad73f24..c1014bb 100644
 --- a/Sources/Kumone/Features/Pages/QQPlaylistDetailView.swift
 +++ b/Sources/Kumone/Features/Pages/QQPlaylistDetailView.swift
-@@ -382,8 +382,12 @@ struct QQPlaylistDetailView: View {
+@@ -383,8 +383,12 @@ struct QQPlaylistDetailView: View {
                  // 横屏交给 GradientCollectionPage 的导航栏定位键，右下角这颗收起来。
                  if !wide {
                      GeometryReader { geo in
