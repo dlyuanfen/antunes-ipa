@@ -1,10 +1,10 @@
 {
   "id": "antunes",
   "name": "imusic",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "apiVersion": 1,
-  "downloadURL": "https://github.com/dlyuanfen/antunes-ipa/releases/download/v1.10.0/imusic.ipa",
-  "sha256": "d662bed52849601f2a06f439f91d140da4e5ce9e47c8ce7ae214170559536db7",
-  "size": 9656976,
-  "changelog": "跟随上游 Antunes 4.4：全局自建玻璃、横屏双栏播放页、多账号管理。"
+  "downloadURL": "https://github.com/dlyuanfen/antunes-ipa/releases/download/v1.10.1/imusic.ipa",
+  "sha256": "7bedb7fb10532da69ad0b1b378764edd9f46245437470f7014a7ff39fad38042",
+  "size": 9652632,
+  "changelog": "修复设置页板块管理展开项在插件内点不开。"
 }
